@@ -7,7 +7,11 @@ const CAR_MIN_GAP := 38.0
 const CAR_STOP_GAP := 30.0
 const CAR_ACCEL := 230.0
 const CAR_DECEL := 420.0
-const JAM_WAIT_LIMIT := 5.5
+const GRIDLOCK_CAR_TIME := 8.5
+const GRIDLOCK_MIN_CARS := 2
+const SINGLE_CAR_FREEZE_LIMIT := 14.0
+const SPAWN_JAM_LIMIT := 11.0
+const PROGRESS_RESET_DIST := 14.0
 const UNROUTED_LIMIT := 4.5
 
 var state: int = State.IDLE
@@ -126,8 +130,8 @@ func step(dt: float) -> void:
 			var spawn_pos: Vector2 = graph.nodes[nid]["pos"]
 			if _is_spawn_occupied(spawn_pos):
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
-				if float(sp["blocked_time"]) >= JAM_WAIT_LIMIT:
-					_trigger_jam("Bouchon à l'entrée du réseau !", spawn_pos)
+				if float(sp["blocked_time"]) >= SPAWN_JAM_LIMIT:
+					_trigger_jam("Bouchon persistant à l'entrée du réseau !", spawn_pos)
 					return
 				continue
 
@@ -137,6 +141,10 @@ func step(dt: float) -> void:
 			var counts: Dictionary = sp["spawned_counts"]
 			counts[target_color] = int(counts.get(target_color, 0)) + 1
 			_spawn_car(target_color, path)
+		else:
+			var nid_idle := int(sp["node_id"])
+			if nid_idle >= 0 and not _is_spawn_occupied(graph.nodes[nid_idle]["pos"]):
+				sp["blocked_time"] = maxf(0.0, float(sp["blocked_time"]) - dt * 1.5)
 
 	# 2. Update each car
 	var to_remove: Array[int] = []
@@ -165,15 +173,6 @@ func step(dt: float) -> void:
 		speed_sum += cur_speed
 		speed_samples += 1
 
-		if cur_speed < 12.0:
-			car["wait_time"] = float(car["wait_time"]) + dt
-			if float(car["wait_time"]) >= JAM_WAIT_LIMIT:
-				car["jammed"] = true
-				_trigger_jam("Embouteillage détecté sur l'échangeur !", car["pos"])
-				return
-		else:
-			car["wait_time"] = maxf(0.0, float(car["wait_time"]) - dt * 1.5)
-
 		# Advance along path edges
 		var advance := cur_speed * dt
 		var edge_dist := float(car["edge_dist"]) + advance
@@ -194,8 +193,34 @@ func step(dt: float) -> void:
 		car["edge_dist"] = edge_dist
 		_update_car_transform(car)
 
+		var last_prog := Vector2(car.get("last_progress_pos", car["pos"]))
+		if Vector2(car["pos"]).distance_to(last_prog) >= PROGRESS_RESET_DIST:
+			car["last_progress_pos"] = car["pos"]
+			car["stuck_time"] = 0.0
+			car["wait_time"] = 0.0
+		elif cur_speed < 8.0:
+			var st := float(car.get("stuck_time", 0.0)) + dt
+			car["stuck_time"] = st
+			car["wait_time"] = st
+
 	for k in range(to_remove.size() - 1, -1, -1):
 		cars.remove_at(to_remove[k])
+
+	# Detect genuine multi-car gridlock / deadlocked intersection
+	var stalled_cars := 0
+	var max_stuck := 0.0
+	var jam_pos := Vector2.ZERO
+	for car in cars:
+		var st := float(car.get("stuck_time", 0.0))
+		if st >= GRIDLOCK_CAR_TIME:
+			stalled_cars += 1
+			car["jammed"] = true
+		if st > max_stuck:
+			max_stuck = st
+			jam_pos = Vector2(car["pos"])
+	if stalled_cars >= GRIDLOCK_MIN_CARS or max_stuck >= SINGLE_CAR_FREEZE_LIMIT:
+		_trigger_jam("Embouteillage ! Les voitures se bloquent.", jam_pos)
+		return
 
 	# 3. Check simulation end
 	if sim_time >= level.sim_duration:
@@ -206,7 +231,11 @@ func step(dt: float) -> void:
 			var avg_px := speed_sum / maxf(float(speed_samples), 1.0)
 			avg_speed_kmh = clampf((avg_px / RoadGraph.BASE_STRAIGHT_SPEED) * 130.0, 0.0, 150.0)
 			var flow_metric := (float(cars_delivered) / maxf(sim_time, 1.0)) * avg_speed_kmh
-			efficiency_score = (flow_metric * level.zone_complexity) / maxf(concrete_tons, 15.0)
+			efficiency_score = (flow_metric * level.zone_complexity * 2.5) / maxf(concrete_tons, 25.0)
+
+
+func get_score_int() -> int:
+	return roundi(efficiency_score)
 
 
 func get_live_avg_speed_kmh() -> float:
@@ -219,9 +248,9 @@ func get_live_avg_speed_kmh() -> float:
 func get_star_rating() -> int:
 	if state != State.COMPLETED:
 		return 0
-	if efficiency_score >= 22.0:
+	if efficiency_score >= 600.0:
 		return 3
-	if efficiency_score >= 12.0:
+	if efficiency_score >= 350.0:
 		return 2
 	return 1
 
@@ -270,11 +299,14 @@ func _spawn_car(color_id: String, path: Array[int]) -> void:
 		"speed": 120.0,
 		"braking": false,
 		"wait_time": 0.0,
+		"stuck_time": 0.0,
+		"last_progress_pos": Vector2.ZERO,
 		"jammed": false,
 		"alive_time": 0.0,
 	}
 	_next_car_id += 1
 	_update_car_transform(car)
+	car["last_progress_pos"] = car["pos"]
 	cars.append(car)
 
 

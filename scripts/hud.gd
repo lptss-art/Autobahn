@@ -12,8 +12,10 @@ signal speed_selected(speed_mult: float)
 signal flows_toggled(show_flows: bool)
 signal restart_sim_pressed()
 signal back_to_edit_pressed()
+signal world_map_pressed()
 
 var _title_label: Label
+var _best_score_label: Label
 var _concrete_label: Label
 var _status_label: Label
 var _hint_panel: PanelContainer
@@ -71,18 +73,31 @@ func _build_ui() -> void:
 	root.add_child(top_panel)
 
 	var top_box := HBoxContainer.new()
-	top_box.add_theme_constant_override("separation", 18)
+	top_box.add_theme_constant_override("separation", 14)
 	top_panel.add_child(top_box)
 
+	var btn_maps := _make_btn("🗺 Cartes", false, Color("#0284C7"))
+	btn_maps.custom_minimum_size = Vector2(92.0, 28.0)
+	btn_maps.pressed.connect(func(): world_map_pressed.emit())
+	top_box.add_child(btn_maps)
+
 	_title_label = Label.new()
-	_title_label.text = "Autobahn — Niveau 1"
+	_title_label.text = "Autobahn — Carte 1"
 	_title_label.add_theme_color_override("font_color", Color("#1E293B"))
-	_title_label.add_theme_font_size_override("font_size", 16)
+	_title_label.add_theme_font_size_override("font_size", 15)
 	top_box.add_child(_title_label)
 
 	var spacer1 := Control.new()
 	spacer1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top_box.add_child(spacer1)
+
+	_best_score_label = Label.new()
+	_best_score_label.text = "Record : —"
+	_best_score_label.add_theme_color_override("font_color", Color("#B45309"))
+	_best_score_label.add_theme_font_size_override("font_size", 14)
+	top_box.add_child(_best_score_label)
+
+	top_box.add_child(VSeparator.new())
 
 	_concrete_label = Label.new()
 	_concrete_label.text = "Béton : 0 t"
@@ -241,10 +256,24 @@ func _build_ui() -> void:
 	btn_retry.pressed.connect(func(): restart_sim_pressed.emit())
 	btn_row.add_child(btn_retry)
 
+	var btn_result_maps := _make_btn("🗺 Cartes", false, Color("#475569"))
+	btn_result_maps.pressed.connect(func(): world_map_pressed.emit())
+	btn_row.add_child(btn_result_maps)
+
 
 func set_title(level_name: String) -> void:
 	if is_instance_valid(_title_label):
-		_title_label.text = "Autobahn — " + level_name
+		_title_label.text = level_name
+
+
+func set_best_score(best_score: int, best_stars: int) -> void:
+	if not is_instance_valid(_best_score_label):
+		return
+	if best_score <= 0:
+		_best_score_label.text = "Record : —"
+	else:
+		var stars_txt := "★".repeat(best_stars)
+		_best_score_label.text = "Record : %d %s" % [best_score, stars_txt]
 
 
 func set_tool_state(tool_name: String, elev: int, can_undo: bool, can_redo: bool, editing: bool) -> void:
@@ -294,7 +323,7 @@ func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete
 		_status_label.text = "Bouchon ! (Jammed!)"
 		_status_label.add_theme_color_override("font_color", Color("#DC2626"))
 	elif sim.state == TrafficSim.State.COMPLETED:
-		_status_label.text = "Échangeur validé — Score %.1f" % sim.efficiency_score
+		_status_label.text = "Échangeur validé — Score %d" % sim.get_score_int()
 		_status_label.add_theme_color_override("font_color", Color("#15803D"))
 
 
@@ -306,7 +335,7 @@ func show_hint(msg: String) -> void:
 	_hint_timer = 3.2
 
 
-func show_result(sim: TrafficSim, concrete_tons: float) -> void:
+func show_result(sim: TrafficSim, concrete_tons: float, best_score: int = 0, is_new_record: bool = false) -> void:
 	_result_overlay.visible = true
 	if sim.state == TrafficSim.State.JAMMED:
 		_result_title.text = "Bouchon ! (Jammed!)"
@@ -315,12 +344,14 @@ func show_result(sim: TrafficSim, concrete_tons: float) -> void:
 		_result_stats.text = "Voitures arrivées : %d\nBéton utilisé : %.0f t" % [sim.cars_delivered, concrete_tons]
 	else:
 		var stars := sim.get_star_rating()
+		var score_val := sim.get_score_int()
 		var star_str := "★".repeat(stars) + "☆".repeat(3 - stars)
 		_result_title.text = "Échangeur validé !  " + star_str
 		_result_title.add_theme_color_override("font_color", Color("#15803D"))
-		_result_subtitle.text = "Le trafic s'est écoulé sans blocage."
-		_result_stats.text = "Score d'efficacité : %.1f\nVitesse moyenne : %.0f km/h\nVoitures arrivées : %d\nBéton utilisé : %.0f t" % [
-			sim.efficiency_score, sim.avg_speed_kmh, sim.cars_delivered, concrete_tons
+		_result_subtitle.text = "★ Nouveau record sur cette carte !" if is_new_record else "Le trafic s'est écoulé sans blocage."
+		var record_line := "Record carte : %d" % maxi(best_score, score_val)
+		_result_stats.text = "Score : %d\n%s\nVitesse moyenne : %.0f km/h\nVoitures arrivées : %d  |  Béton : %.0f t" % [
+			score_val, record_line, sim.avg_speed_kmh, sim.cars_delivered, concrete_tons
 		]
 
 

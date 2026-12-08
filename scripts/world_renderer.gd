@@ -606,7 +606,7 @@ func _draw_car_body(car: Dictionary) -> void:
 
 func _draw_car_jam_bubbles() -> void:
 	for car in sim.cars:
-		if bool(car["jammed"]) or float(car["wait_time"]) > 2.5:
+		if bool(car["jammed"]) or float(car.get("stuck_time", car.get("wait_time", 0.0))) > 5.0:
 			var pos: Vector2 = car["pos"]
 			var bubble_pos := pos + Vector2(0.0, -22.0)
 			draw_circle(bubble_pos, 9.0, Color("#EF4444"))

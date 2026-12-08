@@ -570,4 +570,152 @@ func _run_all() -> bool:
 	if not _assert(is_equal_approx(follow_spd, 0.0), "Car following across 7 short 4px edges (28px < CAR_STOP_GAP) must stop cleanly (got %.1f)" % follow_spd):
 		return false
 
+	# Test 14: Relaxed deadlock jam detection, 20 interconnected World Maps, & SaveManager persistence
+	# 14a. Stop-and-go congestion (slow/brief waits < 8.5s followed by >= 14px progress) must NOT jam
+	var sag_in := RoadStroke.create_from_terminal(910, lvl.terminals[0]) # north_in -> (612, 132)
+	var sag_out := RoadStroke.create_from_terminal(911, lvl.terminals[5]) # south_out (green) -> (612, 568)
+	var sag_conn := RoadStroke.new()
+	sag_conn.id = 912
+	sag_conn.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(612.0, 132.0), Vector2(612.0, 568.0)]), 12.0)
+	sag_conn.elevations = PackedFloat32Array()
+	sag_conn.elevations.resize(sag_conn.points.size())
+	sag_conn.elevations.fill(0.0)
+	var sag_out2 := RoadStroke.create_from_terminal(913, lvl.terminals[3]) # east_out (blue) -> (1168, 384)
+	var sag_conn2 := RoadStroke.new()
+	sag_conn2.id = 914
+	sag_conn2.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(612.0, 260.0), Vector2(1168.0, 384.0)]), 12.0)
+	sag_conn2.elevations = PackedFloat32Array()
+	sag_conn2.elevations.resize(sag_conn2.points.size())
+	sag_conn2.elevations.fill(1.0)
+	var sag_graph := RoadGraph.new()
+	sag_graph.build([sag_in, sag_out, sag_conn, sag_out2, sag_conn2])
+
+	var sag_lvl := LevelData.create_level_1()
+	sag_lvl.sim_duration = 12.0
+	sag_lvl.terminals = [lvl.terminals[0].duplicate(), lvl.terminals[3].duplicate(), lvl.terminals[5].duplicate()]
+	var sag_sim := TrafficSim.new()
+	sag_sim.start(sag_lvl, sag_graph, 40.0)
+	# Put a lone green car moving slowly with periodic stops (< 8.5s) in a scripted check
+	var test_car_edges := sag_graph.find_path(int(sag_graph.in_nodes["north_in"]), "green", RandomNumberGenerator.new())
+	if not _assert(not test_car_edges.is_empty(), "Stop-and-go route must exist"):
+		return false
+	var slow_car := {
+		"id": 99, "color_id": "green", "color": Color.GREEN,
+		"path_edges": test_car_edges, "path_idx": 0, "edge_dist": 0.0,
+		"pos": Vector2(612.0, 56.0), "angle": PI * 0.5, "elevation": 0.0,
+		"speed": 0.0, "braking": false, "wait_time": 0.0, "stuck_time": 0.0,
+		"last_progress_pos": Vector2(612.0, 56.0), "jammed": false, "alive_time": 0.0,
+	}
+	sag_sim._spawners.clear()
+	sag_sim.cars = [slow_car]
+	for step_i in range(210): # 7s < SINGLE_CAR_FREEZE_LIMIT (14s) and lone car < GRIDLOCK_MIN_CARS
+		sag_sim.step(dt)
+	if not _assert(sag_sim.state == TrafficSim.State.RUNNING, "Brief wait / lone slow car must NOT falsely trigger JAMMED (got state=%d)" % sag_sim.state):
+		return false
+
+	# 14b. Two cars deadlocked with zero progress for >= 9.0s MUST trigger JAMMED
+	var grid_sim := TrafficSim.new()
+	grid_sim.level = sag_lvl
+	grid_sim.graph = sag_graph
+	grid_sim.state = TrafficSim.State.RUNNING
+	var dcar1 := {
+		"id": 201, "color_id": "green", "color": Color.GREEN,
+		"path_edges": test_car_edges, "path_idx": 0, "edge_dist": 0.0,
+		"pos": Vector2(612.0, 56.0), "angle": PI * 0.5, "elevation": 0.0,
+		"speed": 0.0, "braking": false, "wait_time": 8.6, "stuck_time": 8.6,
+		"last_progress_pos": Vector2(612.0, 56.0), "jammed": false, "alive_time": 9.0,
+	}
+	var dcar2 := {
+		"id": 202, "color_id": "green", "color": Color.GREEN,
+		"path_edges": test_car_edges, "path_idx": 1, "edge_dist": 0.0,
+		"pos": Vector2(612.0, 94.0), "angle": PI * 0.5, "elevation": 0.0,
+		"speed": 0.0, "braking": false, "wait_time": 8.6, "stuck_time": 8.6,
+		"last_progress_pos": Vector2(612.0, 94.0), "jammed": false, "alive_time": 9.0,
+	}
+	grid_sim.cars = [dcar1, dcar2]
+	grid_sim.step(0.05)
+	if not _assert(grid_sim.state == TrafficSim.State.JAMMED, "2 deadlocked cars >= 8.5s MUST trigger JAMMED"):
+		return false
+
+	# 14c. 20 Interconnected World Maps integrity
+	var world_maps := LevelData.create_world_maps()
+	if not _assert(world_maps.size() == 20, "World map must contain 20 levels, got %d" % world_maps.size()):
+		return false
+
+	var grid := {}
+	for m in world_maps:
+		grid["%d,%d" % [m.grid_pos.x, m.grid_pos.y]] = m
+		var hub_in := 0
+		var out_colors: Array[String] = []
+		for t in m.terminals:
+			if str(t["type"]) == "out":
+				out_colors.append(str(t["color_id"]))
+			else:
+				hub_in += 1
+			var tpts: PackedVector2Array = t["points"]
+			var tip := tpts[-1] if str(t["type"]) == "in" else tpts[0]
+			if not _assert(not m.is_point_in_solid(tip, 14.0), "%s terminal tip blocked by solid obstacle" % m.map_id):
+				return false
+			if not _assert(not m.is_point_in_water(tip, 14.0), "%s terminal tip blocked by river" % m.map_id):
+				return false
+		if not _assert(hub_in >= 3 and hub_in <= 4, "%s should have 3 or 4 entrance hubs, got %d" % [m.map_id, hub_in]):
+			return false
+		for t in m.terminals:
+			if str(t["type"]) == "in":
+				var fl: Dictionary = t.get("flows", {})
+				if not _assert(not fl.is_empty(), "%s terminal %s must have flows" % [m.map_id, str(t["id"])]):
+					return false
+				for fc in fl.keys():
+					if not _assert(out_colors.has(str(fc)), "%s terminal %s references missing OUT color %s" % [m.map_id, str(t["id"]), str(fc)]):
+						return false
+
+	# Verify exact pixel alignment across East<->West and South<->North borders
+	for r in range(LevelData.WORLD_ROWS):
+		for c in range(LevelData.WORLD_COLS):
+			var cur: LevelData = grid["%d,%d" % [c, r]]
+			if c + 1 < LevelData.WORLD_COLS:
+				var right_m: LevelData = grid["%d,%d" % [c + 1, r]]
+				var cur_e := _find_term_outer(cur.terminals, "east_out")
+				var r_w := _find_term_outer(right_m.terminals, "west_in")
+				if not _assert((cur_e.x >= 0.0) == (r_w.x >= 0.0), "East/West seam mismatch between %s and %s" % [cur.map_id, right_m.map_id]):
+					return false
+				if cur_e.x >= 0.0 and not _assert(absf(cur_e.y - r_w.y) < 0.5, "East/West corridor Y mismatch between %s (%.1f) and %s (%.1f)" % [cur.map_id, cur_e.y, right_m.map_id, r_w.y]):
+					return false
+			if r + 1 < LevelData.WORLD_ROWS:
+				var bot_m: LevelData = grid["%d,%d" % [c, r + 1]]
+				var cur_s := _find_term_outer(cur.terminals, "south_out")
+				var b_n := _find_term_outer(bot_m.terminals, "north_in")
+				if not _assert((cur_s.x >= 0.0) == (b_n.x >= 0.0), "South/North seam mismatch between %s and %s" % [cur.map_id, bot_m.map_id]):
+					return false
+				if cur_s.x >= 0.0 and not _assert(absf(cur_s.x - b_n.x) < 0.5, "South/North corridor X mismatch between %s (%.1f) and %s (%.1f)" % [cur.map_id, cur_s.x, bot_m.map_id, b_n.x]):
+					return false
+
+	# 14d. SaveManager persistence per map + total score
+	var test_save_path := "user://autobahn_test_save.json"
+	var sm := SaveManager.new(test_save_path)
+	sm.clear_all()
+	sm.save_map_strokes("map_02", [fh_stroke])
+	var new_rec1 := sm.record_map_completion("map_02", 680, 3, 55.0, 92.0)
+	var new_rec_low := sm.record_map_completion("map_02", 500, 2, 70.0, 80.0)
+	if not _assert(new_rec1 and not new_rec_low, "SaveManager should mark 680 as new record and ignore lower 500"):
+		return false
+	var sm2 := SaveManager.new(test_save_path)
+	sm2.load_data()
+	var loaded_res := sm2.load_map_strokes("map_02", 100)
+	var loaded_strokes: Array = loaded_res["strokes"]
+	if not _assert(sm2.get_total_score() == 680 and sm2.get_completed_count() == 1 and loaded_strokes.size() == 1, "SaveManager should persist scores and strokes across reloads"):
+		return false
+	var new_rec_high := sm2.record_map_completion("map_02", 820, 3, 45.0, 105.0)
+	if not _assert(new_rec_high and sm2.get_total_score() == 820, "SaveManager should update best score when beaten"):
+		return false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_save_path))
+
 	return true
+
+
+func _find_term_outer(terms: Array[Dictionary], tid: String) -> Vector2:
+	for t in terms:
+		if str(t["id"]) == tid:
+			var pts: PackedVector2Array = t["points"]
+			return pts[0] if str(t["type"]) == "in" else pts[-1]
+	return Vector2(-1.0, -1.0)

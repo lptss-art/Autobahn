@@ -1,11 +1,18 @@
 extends Node2D
 
 enum DrawPhase { NONE, PENDING_PRESS, FREEHAND, SNAP_CHAIN }
+enum AppScreen { WORLD_MAP, LEVEL_EDITOR }
 
 const DRAG_THRESHOLD := 12.0
 
 @onready var renderer: WorldRenderer = $WorldRenderer
 @onready var hud: GameHUD = $HUD
+
+var screen: int = AppScreen.WORLD_MAP
+var world_maps: Array[LevelData] = []
+var current_map_idx: int = 0
+var save_manager: SaveManager = null
+var world_map_view: WorldMapView = null
 
 var level: LevelData
 var strokes: Array = []
@@ -39,14 +46,68 @@ var mouse_pos: Vector2 = Vector2(640.0, 360.0)
 
 
 func _ready() -> void:
-	level = LevelData.create_level_1()
-	_init_fixed_strokes()
+	world_maps = LevelData.create_world_maps()
+	save_manager = SaveManager.new()
+	save_manager.load_data()
+
+	world_map_view = WorldMapView.new()
+	add_child(world_map_view)
+	world_map_view.map_selected.connect(_open_map)
+
 	_connect_hud()
+	_open_world_map()
+
+
+func _open_world_map() -> void:
+	if screen == AppScreen.LEVEL_EDITOR and level != null and save_manager != null:
+		save_manager.save_map_strokes(level.map_id, strokes)
+	_cancel_drawing()
+	is_paused = false
+	_result_shown = false
+	sim.reset()
+	hud.hide_result()
+	renderer.visible = false
+	hud.visible = false
+	screen = AppScreen.WORLD_MAP
+	world_map_view.refresh(world_maps, save_manager)
+	world_map_view.visible = true
+
+
+func _open_map(idx: int) -> void:
+	if idx < 0 or idx >= world_maps.size():
+		return
+	current_map_idx = idx
+	level = world_maps[idx]
+	screen = AppScreen.LEVEL_EDITOR
+	world_map_view.visible = false
+	renderer.visible = true
+	hud.visible = true
+	hud.hide_result()
+	_result_shown = false
+	is_paused = false
+	sim.reset()
+	_cancel_drawing()
+	_init_fixed_strokes()
+
+	if save_manager != null:
+		var loaded := save_manager.load_map_strokes(level.map_id, 100)
+		var loaded_strokes: Array = loaded["strokes"]
+		for ls in loaded_strokes:
+			strokes.append(ls)
+		next_stroke_id = maxi(100, int(loaded["next_id"]))
+		var rec := save_manager.get_map_record(level.map_id)
+		hud.set_best_score(int(rec.get("best_score", 0)), int(rec.get("best_stars", 0)))
+	else:
+		next_stroke_id = 100
+		hud.set_best_score(0, 0)
+
 	hud.set_title(level.level_name)
 	_sync_views()
 
 
 func _process(delta: float) -> void:
+	if screen != AppScreen.LEVEL_EDITOR:
+		return
 	if sim.state == TrafficSim.State.RUNNING and not is_paused:
 		var scaled_dt := minf(delta, 0.05) * sim_speed
 		var substeps := maxi(1, int(ceil(sim_speed)))
@@ -58,10 +119,23 @@ func _process(delta: float) -> void:
 		_sync_views()
 		if (sim.state == TrafficSim.State.JAMMED or sim.state == TrafficSim.State.COMPLETED) and not _result_shown:
 			_result_shown = true
-			hud.show_result(sim, _total_concrete())
+			var concrete := _total_concrete()
+			var best_score := 0
+			var is_new_record := false
+			if sim.state == TrafficSim.State.COMPLETED and save_manager != null:
+				save_manager.save_map_strokes(level.map_id, strokes)
+				is_new_record = save_manager.record_map_completion(
+					level.map_id, sim.get_score_int(), sim.get_star_rating(), concrete, sim.avg_speed_kmh
+				)
+				var rec := save_manager.get_map_record(level.map_id)
+				best_score = int(rec.get("best_score", 0))
+				hud.set_best_score(best_score, int(rec.get("best_stars", 0)))
+			hud.show_result(sim, concrete, best_score, is_new_record)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if screen != AppScreen.LEVEL_EDITOR:
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		_handle_key(event)
 		return
@@ -101,6 +175,9 @@ func _handle_key(event: InputEventKey) -> void:
 			_on_tool_selected("erase" if tool_mode != "erase" else "draw")
 		KEY_F:
 			_on_flows_toggled(not show_all_flows)
+		KEY_M:
+			if sim.state == TrafficSim.State.IDLE and draw_phase == DrawPhase.NONE:
+				_open_world_map()
 		KEY_SPACE:
 			if sim.state == TrafficSim.State.IDLE:
 				_on_play_toggle()
@@ -354,6 +431,8 @@ func _commit_new_stroke(pts: PackedVector2Array, elevs: PackedFloat32Array) -> v
 	s.elevations = elevs
 	s.recompute_concrete()
 	strokes.append(s)
+	if save_manager != null and level != null:
+		save_manager.save_map_strokes(level.map_id, strokes)
 	_sync_views()
 
 
@@ -552,3 +631,4 @@ func _connect_hud() -> void:
 	hud.speed_selected.connect(_on_speed_selected)
 	hud.restart_sim_pressed.connect(_start_simulation)
 	hud.back_to_edit_pressed.connect(_on_back_to_edit)
+	hud.world_map_pressed.connect(_open_world_map)
