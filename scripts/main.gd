@@ -1,0 +1,471 @@
+extends Node2D
+
+enum DrawPhase { NONE, PENDING_PRESS, FREEHAND, SNAP_CHAIN }
+
+const DRAG_THRESHOLD := 12.0
+
+@onready var renderer: WorldRenderer = $WorldRenderer
+@onready var hud: GameHUD = $HUD
+
+var level: LevelData
+var strokes: Array = []
+var undo_stack: Array = []
+var redo_stack: Array = []
+var next_stroke_id: int = 100
+
+var graph: RoadGraph = RoadGraph.new()
+var sim: TrafficSim = TrafficSim.new()
+
+var tool_mode: String = "draw" # "draw" or "erase"
+var target_elevation: int = 0
+var is_paused: bool = false
+var sim_speed: float = 1.0
+var _result_shown: bool = false
+
+var draw_phase: int = DrawPhase.NONE
+var press_pos: Vector2 = Vector2.ZERO
+var raw_pts: PackedVector2Array = PackedVector2Array()
+var raw_elevs: PackedFloat32Array = PackedFloat32Array()
+var snap_waypoints: PackedVector2Array = PackedVector2Array()
+var snap_elevs: PackedFloat32Array = PackedFloat32Array()
+var snap_target: Dictionary = {}
+var preview: Dictionary = {}
+var hover_erase_id: int = -1
+var mouse_pos: Vector2 = Vector2(640.0, 360.0)
+
+
+func _ready() -> void:
+	level = LevelData.create_level_1()
+	_init_fixed_strokes()
+	_connect_hud()
+	hud.set_title(level.level_name)
+	_sync_views()
+
+
+func _process(delta: float) -> void:
+	if sim.state == TrafficSim.State.RUNNING and not is_paused:
+		var scaled_dt := minf(delta, 0.05) * sim_speed
+		var substeps := maxi(1, int(ceil(sim_speed)))
+		var sub_dt := scaled_dt / float(substeps)
+		for _s in range(substeps):
+			sim.step(sub_dt)
+			if sim.state != TrafficSim.State.RUNNING:
+				break
+		_sync_views()
+		if (sim.state == TrafficSim.State.JAMMED or sim.state == TrafficSim.State.COMPLETED) and not _result_shown:
+			_result_shown = true
+			hud.show_result(sim, _total_concrete())
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		_handle_key(event)
+		return
+
+	if event is InputEventMouseMotion:
+		mouse_pos = get_global_mouse_position()
+		_handle_mouse_motion()
+		return
+
+	if event is InputEventMouseButton:
+		mouse_pos = get_global_mouse_position()
+		_handle_mouse_button(event)
+
+
+func _handle_key(event: InputEventKey) -> void:
+	var ctrl := event.ctrl_pressed or event.meta_pressed
+	if ctrl and event.keycode == KEY_Z:
+		if event.shift_pressed:
+			_on_redo()
+		else:
+			_on_undo()
+		return
+	if ctrl and event.keycode == KEY_Y:
+		_on_redo()
+		return
+
+	match event.keycode:
+		KEY_1:
+			_on_elevation_selected(0)
+		KEY_2:
+			_on_elevation_selected(1)
+		KEY_3:
+			_on_elevation_selected(2)
+		KEY_E:
+			_on_tool_selected("erase" if tool_mode != "erase" else "draw")
+		KEY_SPACE:
+			if sim.state == TrafficSim.State.IDLE:
+				_on_play_toggle()
+			else:
+				_on_pause_toggle()
+		KEY_ENTER, KEY_KP_ENTER:
+			if draw_phase == DrawPhase.SNAP_CHAIN:
+				_commit_snap_chain()
+		KEY_ESCAPE:
+			if draw_phase != DrawPhase.NONE:
+				_cancel_drawing()
+			elif sim.state != TrafficSim.State.IDLE:
+				_on_back_to_edit()
+
+
+func _handle_mouse_motion() -> void:
+	var editing := (sim.state == TrafficSim.State.IDLE)
+	if not editing:
+		return
+
+	if tool_mode == "erase":
+		hover_erase_id = _find_erasable_stroke(mouse_pos)
+		snap_target = {}
+		_sync_views()
+		return
+
+	hover_erase_id = -1
+	snap_target = PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
+
+	if draw_phase == DrawPhase.PENDING_PRESS:
+		if mouse_pos.distance_to(press_pos) > DRAG_THRESHOLD:
+			draw_phase = DrawPhase.FREEHAND
+			raw_pts.append(mouse_pos)
+			raw_elevs.append(float(target_elevation))
+			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+	elif draw_phase == DrawPhase.FREEHAND:
+		if raw_pts.is_empty() or mouse_pos.distance_to(raw_pts[-1]) >= 6.0:
+			raw_pts.append(mouse_pos)
+			raw_elevs.append(float(target_elevation))
+			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+	elif draw_phase == DrawPhase.SNAP_CHAIN:
+		var preview_pts := snap_waypoints.duplicate()
+		var preview_elevs := snap_elevs.duplicate()
+		var end_pos: Vector2 = snap_target["pos"] if bool(snap_target.get("snapped", false)) else mouse_pos
+		var end_elev := float(target_elevation)
+		if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "out":
+			end_elev = 0.0
+		if preview_pts.is_empty() or end_pos.distance_to(preview_pts[-1]) >= 8.0:
+			preview_pts.append(end_pos)
+			preview_elevs.append(end_elev)
+			preview = PathRouter.build_snap_stroke(preview_pts, preview_elevs, level)
+		else:
+			preview = {}
+
+	_sync_views()
+
+
+func _handle_mouse_button(event: InputEventMouseButton) -> void:
+	if sim.state != TrafficSim.State.IDLE:
+		return
+
+	# Mouse wheel switches elevation
+	if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+		_on_elevation_selected(mini(2, target_elevation + 1))
+		return
+	if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		_on_elevation_selected(maxi(0, target_elevation - 1))
+		return
+
+	# Right click commits snap chain or erases hovered stroke
+	if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+		if draw_phase == DrawPhase.SNAP_CHAIN:
+			_commit_snap_chain()
+		else:
+			var sid := _find_erasable_stroke(mouse_pos)
+			if sid >= 0:
+				_erase_stroke(sid)
+		return
+
+	if event.button_index != MOUSE_BUTTON_LEFT:
+		return
+
+	if tool_mode == "erase":
+		if event.pressed:
+			var sid := _find_erasable_stroke(mouse_pos)
+			if sid >= 0:
+				_erase_stroke(sid)
+		return
+
+	# Draw mode (Hybrid: Hold = Freehand, Click = Snap point)
+	if event.pressed:
+		if event.double_click and draw_phase == DrawPhase.SNAP_CHAIN and snap_waypoints.size() >= 2:
+			_commit_snap_chain()
+			return
+
+		press_pos = mouse_pos
+		snap_target = PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
+		var start_pos: Vector2 = snap_target["pos"] if bool(snap_target.get("snapped", false)) else mouse_pos
+		var start_elev := float(target_elevation)
+		if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "in":
+			start_elev = 0.0
+
+		if draw_phase != DrawPhase.SNAP_CHAIN:
+			draw_phase = DrawPhase.PENDING_PRESS
+			raw_pts = PackedVector2Array([start_pos])
+			raw_elevs = PackedFloat32Array([start_elev])
+			preview = {}
+	else:
+		if draw_phase == DrawPhase.FREEHAND:
+			var end_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
+			var end_pos: Vector2 = end_snap["pos"] if bool(end_snap.get("snapped", false)) else mouse_pos
+			var end_elev := float(target_elevation)
+			if bool(end_snap.get("snapped", false)) and str(end_snap.get("terminal_type", "")) == "out":
+				end_elev = 0.0
+			raw_pts.append(end_pos)
+			raw_elevs.append(end_elev)
+
+			var res := PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+			if bool(res["valid"]):
+				_commit_new_stroke(res["points"], res["elevations"])
+			else:
+				hud.show_hint(str(res["reason"]))
+			_cancel_drawing()
+		elif draw_phase == DrawPhase.PENDING_PRESS:
+			# Short click -> start snap-point chain
+			var pt: Vector2 = raw_pts[0] if raw_pts.size() > 0 else mouse_pos
+			var elev: float = raw_elevs[0] if raw_elevs.size() > 0 else float(target_elevation)
+			draw_phase = DrawPhase.SNAP_CHAIN
+			snap_waypoints = PackedVector2Array([pt])
+			snap_elevs = PackedFloat32Array([elev])
+			preview = {}
+		elif draw_phase == DrawPhase.SNAP_CHAIN:
+			# Subsequent short click in snap-point chain
+			var click_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
+			var pt: Vector2 = click_snap["pos"] if bool(click_snap.get("snapped", false)) else mouse_pos
+			var elev := float(target_elevation)
+			var snapped_to_target := bool(click_snap.get("snapped", false))
+			if snapped_to_target and str(click_snap.get("terminal_type", "")) == "out":
+				elev = 0.0
+
+			if snap_waypoints.is_empty() or pt.distance_to(snap_waypoints[-1]) >= 8.0:
+				snap_waypoints.append(pt)
+				snap_elevs.append(elev)
+				# Auto-finish when clicking onto an OUT terminal or existing road after >= 1 prior point
+				if snapped_to_target and str(click_snap.get("terminal_type", "")) != "in" and snap_waypoints.size() >= 2:
+					_commit_snap_chain()
+					return
+				preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level)
+
+	_sync_views()
+
+
+func _commit_snap_chain() -> void:
+	if snap_waypoints.size() >= 2:
+		var res := PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level)
+		if bool(res["valid"]):
+			_commit_new_stroke(res["points"], res["elevations"])
+		else:
+			hud.show_hint(str(res["reason"]))
+	_cancel_drawing()
+
+
+func _cancel_drawing() -> void:
+	draw_phase = DrawPhase.NONE
+	raw_pts = PackedVector2Array()
+	raw_elevs = PackedFloat32Array()
+	snap_waypoints = PackedVector2Array()
+	snap_elevs = PackedFloat32Array()
+	preview = {}
+	_sync_views()
+
+
+func _commit_new_stroke(pts: PackedVector2Array, elevs: PackedFloat32Array) -> void:
+	if pts.size() < 2:
+		return
+	_push_undo()
+	var s := RoadStroke.new()
+	s.id = next_stroke_id
+	next_stroke_id += 1
+	s.points = pts
+	s.elevations = elevs
+	s.recompute_concrete()
+	strokes.append(s)
+	_sync_views()
+
+
+func _erase_stroke(stroke_id: int) -> void:
+	for i in range(strokes.size()):
+		var s: RoadStroke = strokes[i]
+		if s.id == stroke_id and not s.is_fixed:
+			_push_undo()
+			strokes.remove_at(i)
+			hover_erase_id = -1
+			_sync_views()
+			return
+
+
+func _find_erasable_stroke(pos: Vector2) -> int:
+	var best_id := -1
+	var best_dist := 18.0
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		if s.is_fixed:
+			continue
+		var d := s.distance_to_point(pos)
+		if d < best_dist:
+			best_dist = d
+			best_id = s.id
+	return best_id
+
+
+func _init_fixed_strokes() -> void:
+	strokes.clear()
+	undo_stack.clear()
+	redo_stack.clear()
+	var sid := 1
+	for term in level.terminals:
+		strokes.append(RoadStroke.create_from_terminal(sid, term))
+		sid += 1
+
+
+func _snapshot_player_strokes() -> Array:
+	var snap: Array = []
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		if not s.is_fixed:
+			snap.append(s.clone())
+	return snap
+
+
+func _restore_player_strokes(snap: Array) -> void:
+	var kept: Array = []
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		if s.is_fixed:
+			kept.append(s)
+	for p_var in snap:
+		kept.append((p_var as RoadStroke).clone())
+	strokes = kept
+
+
+func _push_undo() -> void:
+	undo_stack.append(_snapshot_player_strokes())
+	if undo_stack.size() > 60:
+		undo_stack.remove_at(0)
+	redo_stack.clear()
+
+
+func _on_undo() -> void:
+	if sim.state != TrafficSim.State.IDLE or undo_stack.is_empty():
+		return
+	_cancel_drawing()
+	redo_stack.append(_snapshot_player_strokes())
+	var prev: Array = undo_stack.pop_back()
+	_restore_player_strokes(prev)
+	_sync_views()
+
+
+func _on_redo() -> void:
+	if sim.state != TrafficSim.State.IDLE or redo_stack.is_empty():
+		return
+	_cancel_drawing()
+	undo_stack.append(_snapshot_player_strokes())
+	var next_snap: Array = redo_stack.pop_back()
+	_restore_player_strokes(next_snap)
+	_sync_views()
+
+
+func _on_clear() -> void:
+	if sim.state != TrafficSim.State.IDLE:
+		return
+	_cancel_drawing()
+	var has_player := false
+	for s_var in strokes:
+		if not (s_var as RoadStroke).is_fixed:
+			has_player = true
+			break
+	if not has_player:
+		return
+	_push_undo()
+	_restore_player_strokes([])
+	_sync_views()
+
+
+func _on_tool_selected(new_tool: String) -> void:
+	_cancel_drawing()
+	tool_mode = new_tool
+	hover_erase_id = -1
+	_sync_views()
+
+
+func _on_elevation_selected(elev: int) -> void:
+	target_elevation = clampi(elev, 0, 2)
+	if tool_mode == "erase":
+		tool_mode = "draw"
+	if draw_phase == DrawPhase.SNAP_CHAIN and snap_waypoints.size() >= 1:
+		_handle_mouse_motion()
+	else:
+		_sync_views()
+
+
+func _on_play_toggle() -> void:
+	if sim.state == TrafficSim.State.IDLE:
+		_start_simulation()
+	else:
+		_on_back_to_edit()
+
+
+func _on_pause_toggle() -> void:
+	if sim.state == TrafficSim.State.RUNNING:
+		is_paused = not is_paused
+		_sync_views()
+
+
+func _on_speed_selected(speed_mult: float) -> void:
+	sim_speed = speed_mult
+	_sync_views()
+
+
+func _start_simulation() -> void:
+	_cancel_drawing()
+	hud.hide_result()
+	_result_shown = false
+	is_paused = false
+	graph.build(strokes)
+	var concrete := _total_concrete()
+	sim.start(level, graph, concrete)
+	_sync_views()
+
+
+func _on_back_to_edit() -> void:
+	hud.hide_result()
+	_result_shown = false
+	is_paused = false
+	sim.reset()
+	_sync_views()
+
+
+func _total_concrete() -> float:
+	var total := 0.0
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		total += s.concrete_cost
+	return total
+
+
+func _sync_views() -> void:
+	var editing := (sim.state == TrafficSim.State.IDLE)
+	renderer.level = level
+	renderer.strokes = strokes
+	renderer.sim = sim
+	renderer.preview = preview
+	renderer.snap_waypoints = snap_waypoints
+	renderer.snap_target = snap_target
+	renderer.hover_erase_id = hover_erase_id
+	renderer.tool_mode = tool_mode
+	renderer.target_elevation = target_elevation
+	renderer.mouse_pos = mouse_pos
+	renderer.is_editing = editing
+	renderer.queue_redraw()
+
+	hud.set_tool_state(tool_mode, target_elevation, not undo_stack.is_empty(), not redo_stack.is_empty(), editing)
+	hud.set_sim_state(sim, is_paused, sim_speed, _total_concrete())
+
+
+func _connect_hud() -> void:
+	hud.tool_selected.connect(_on_tool_selected)
+	hud.elevation_selected.connect(_on_elevation_selected)
+	hud.undo_pressed.connect(_on_undo)
+	hud.redo_pressed.connect(_on_redo)
+	hud.clear_pressed.connect(_on_clear)
+	hud.play_toggle_pressed.connect(_on_play_toggle)
+	hud.pause_toggle_pressed.connect(_on_pause_toggle)
+	hud.speed_selected.connect(_on_speed_selected)
+	hud.restart_sim_pressed.connect(_start_simulation)
+	hud.back_to_edit_pressed.connect(_on_back_to_edit)
