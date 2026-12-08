@@ -75,45 +75,22 @@ func _run_all() -> bool:
 	if not _assert(fh_stroke.concrete_cost > 5.0, "Freehand stroke concrete cost should be positive"):
 		return false
 
-	# Test 4: RoadGraph bridge isolation + full 4-way roundabout TrafficSim COMPLETED
+	# Test 4: RoadGraph bridge isolation + 3-tier separated Autobahn interchange TrafficSim COMPLETED
 	var strokes: Array = []
 	var sid := 1
 	for term in lvl.terminals:
 		strokes.append(RoadStroke.create_from_terminal(sid, term))
 		sid += 1
 
-	# Build a clean counterclockwise central roundabout (sol) west of the river,
-	# plus elevated bridge strokes connecting East over the river.
-	var r_center := Vector2(640.0, 356.0)
-	var r_rad := 85.0
-	var ring_pts := PackedVector2Array()
-	var ring_elevs := PackedFloat32Array()
-	for k in range(17):
-		# Counterclockwise screen coords: angle decreasing
-		var ang := -float(k) / 16.0 * TAU
-		ring_pts.append(r_center + Vector2(cos(ang), sin(ang)) * r_rad)
-		ring_elevs.append(0.0)
-	var ring_res := PathRouter.build_freehand_stroke(ring_pts, ring_elevs, lvl)
-	if not _assert(bool(ring_res["valid"]), "Roundabout ring should be valid"):
-		return false
-	var ring_stroke := RoadStroke.new()
-	ring_stroke.id = sid
-	sid += 1
-	ring_stroke.points = ring_res["points"]
-	ring_stroke.elevations = ring_res["elevations"]
-	ring_stroke.recompute_concrete()
-	strokes.append(ring_stroke)
-
-	# Connect North, South, West stubs to roundabout, and East stub over river bridge (elev 1 -> 0)
 	var connectors := [
-		[PackedVector2Array([Vector2(612.0, 132.0), Vector2(612.0, 275.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(668.0, 275.0), Vector2(668.0, 132.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(668.0, 568.0), Vector2(668.0, 437.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(612.0, 437.0), Vector2(612.0, 568.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(112.0, 384.0), Vector2(558.0, 380.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(558.0, 332.0), Vector2(112.0, 328.0)]), PackedFloat32Array([0.0, 0.0])],
-		[PackedVector2Array([Vector2(1168.0, 328.0), Vector2(980.0, 328.0), Vector2(724.0, 330.0)]), PackedFloat32Array([0.0, 1.0, 0.0])],
-		[PackedVector2Array([Vector2(724.0, 382.0), Vector2(980.0, 384.0), Vector2(1168.0, 384.0)]), PackedFloat32Array([0.0, 1.0, 0.0])],
+		[PackedVector2Array([Vector2(612.0, 132.0), Vector2(612.0, 568.0)]), PackedFloat32Array([0.0, 0.0])],
+		[PackedVector2Array([Vector2(668.0, 568.0), Vector2(668.0, 132.0)]), PackedFloat32Array([0.0, 0.0])],
+		[PackedVector2Array([Vector2(1168.0, 328.0), Vector2(960.0, 328.0), Vector2(520.0, 328.0), Vector2(112.0, 328.0)]), PackedFloat32Array([0.0, 1.0, 1.0, 0.0])],
+		[PackedVector2Array([Vector2(112.0, 384.0), Vector2(520.0, 384.0), Vector2(960.0, 384.0), Vector2(1168.0, 384.0)]), PackedFloat32Array([0.0, 1.0, 1.0, 0.0])],
+		[PackedVector2Array([Vector2(112.0, 384.0), Vector2(360.0, 500.0), Vector2(612.0, 568.0)]), PackedFloat32Array([0.0, 0.0, 0.0])],
+		[PackedVector2Array([Vector2(612.0, 132.0), Vector2(760.0, 260.0), Vector2(960.0, 384.0), Vector2(1168.0, 384.0)]), PackedFloat32Array([0.0, 2.0, 2.0, 0.0])],
+		[PackedVector2Array([Vector2(1168.0, 328.0), Vector2(960.0, 210.0), Vector2(760.0, 180.0), Vector2(668.0, 132.0)]), PackedFloat32Array([0.0, 2.0, 1.0, 0.0])],
+		[PackedVector2Array([Vector2(668.0, 568.0), Vector2(520.0, 440.0), Vector2(320.0, 360.0), Vector2(112.0, 328.0)]), PackedFloat32Array([0.0, 2.0, 1.0, 0.0])],
 	]
 	for conn in connectors:
 		var cres := PathRouter.build_snap_stroke(conn[0], conn[1], lvl)
@@ -144,7 +121,7 @@ func _run_all() -> bool:
 	var graph := RoadGraph.new()
 	graph.build(strokes)
 	var missing := graph.get_missing_connections(lvl)
-	if not _assert(missing.is_empty(), "All 4 hubs should be mutually reachable, missing: " + str(missing)):
+	if not _assert(missing.is_empty(), "All 8 required flow pairs should be reachable, missing: " + str(missing)):
 		return false
 
 	var concrete := 0.0
@@ -159,9 +136,9 @@ func _run_all() -> bool:
 		sim.step(dt)
 		if sim.state != TrafficSim.State.RUNNING:
 			break
-	if not _assert(sim.state == TrafficSim.State.COMPLETED, "Valid roundabout network should complete, got state=%d reason=%s" % [sim.state, sim.fail_reason]):
+	if not _assert(sim.state == TrafficSim.State.COMPLETED, "Valid separated interchange should complete, got state=%d reason=%s delivered=%d active=%d time=%.2f" % [sim.state, sim.fail_reason, sim.cars_delivered, sim.cars.size(), sim.sim_time]):
 		return false
-	if not _assert(sim.cars_delivered > 0, "Cars delivered should be > 0"):
+	if not _assert(sim.cars_delivered >= 75, "Cars delivered should be >= 75 with dense traffic, got %d" % sim.cars_delivered):
 		return false
 	if not _assert(sim.efficiency_score > 0.0, "Efficiency score should be > 0"):
 		return false

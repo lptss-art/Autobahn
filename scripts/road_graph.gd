@@ -3,8 +3,8 @@ extends RefCounted
 
 const SNAP_CONNECT_RADIUS := 30.0
 const ELEV_TOLERANCE := 0.45
-const BASE_STRAIGHT_SPEED := 165.0
-const MIN_CURVE_SPEED := 58.0
+const BASE_STRAIGHT_SPEED := 215.0
+const MIN_CURVE_SPEED := 115.0
 
 var nodes: Array[Dictionary] = []
 var edges: Array[Dictionary] = []
@@ -135,7 +135,7 @@ func build(strokes: Array) -> void:
 		var nb := int(p_list[1])
 		var center: Vector2 = pair_positions[pid]
 		var elev := 0.5 * (float(nodes[na]["elevation"]) + float(nodes[nb]["elevation"]))
-		var cz_id := _create_conflict_zone(center, elev, 24.0)
+		var cz_id := _create_conflict_zone(center, elev, 22.0)
 		nodes[na]["conflict_zone_id"] = cz_id
 		nodes[nb]["conflict_zone_id"] = cz_id
 
@@ -171,7 +171,7 @@ func build(strokes: Array) -> void:
 		var n: Dictionary = nodes[nid]
 		var in_e: Array = n["in_edges"]
 		if in_e.size() >= 2 and int(n["conflict_zone_id"]) < 0:
-			var cz_id := _create_conflict_zone(n["pos"], float(n["elevation"]), 22.0)
+			var cz_id := _create_conflict_zone(n["pos"], float(n["elevation"]), 20.0)
 			n["conflict_zone_id"] = cz_id
 
 	# Step E: Compute max_speed per edge from curvature

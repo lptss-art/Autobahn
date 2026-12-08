@@ -175,137 +175,123 @@ func _elev_shadow_offset(elev: float) -> Vector2:
 
 
 func _draw_stroke_band_shadow(s: RoadStroke, band: int) -> void:
-	var is_ramp := (band == 1 or band == 3)
-	if is_ramp:
-		for i in range(s.points.size() - 1):
-			var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
-			var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
-			var avg := 0.5 * (e0 + e1)
-			if _elev_band(avg) != band:
-				continue
-			var off0 := _elev_shadow_offset(e0)
-			var off1 := _elev_shadow_offset(e1)
-			var alpha := clampf(0.10 + avg * 0.14, 0.08, 0.34)
-			var sw := 24.0 if band == 1 else 30.0
-			draw_line(s.points[i] + off0, s.points[i + 1] + off1, Color(0.12, 0.14, 0.20, alpha), sw, true)
+	if s.points.size() < 2:
 		return
-
-	var run_pts := PackedVector2Array()
-	var sh_w := 28.0 if band == 2 else 34.0
-	var sh_col := Color(0.12, 0.14, 0.20, 0.26 if band == 2 else 0.34)
+	var perps := _compute_vertex_perps(s.points)
 	for i in range(s.points.size() - 1):
 		var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
 		var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
 		var avg := 0.5 * (e0 + e1)
-		if _elev_band(avg) == band:
-			var offset := _elev_shadow_offset(avg)
-			if run_pts.is_empty():
-				run_pts.append(s.points[i] + offset)
-			run_pts.append(s.points[i + 1] + offset)
-			if i % 4 == 0:
-				var pier_col := Color("#64748B") if band == 2 else Color("#6D28D9")
-				draw_line(s.points[i], s.points[i] + offset * 0.9, ROAD_OUTLINE, 6.5, true)
-				draw_line(s.points[i], s.points[i] + offset * 0.9, pier_col, 3.8, true)
-		else:
-			if run_pts.size() >= 2:
-				draw_polyline(run_pts, sh_col, sh_w, true)
-				draw_circle(run_pts[0], sh_w * 0.5, sh_col)
-				draw_circle(run_pts[-1], sh_w * 0.5, sh_col)
-			run_pts.clear()
-	if run_pts.size() >= 2:
-		draw_polyline(run_pts, sh_col, sh_w, true)
-		draw_circle(run_pts[0], sh_w * 0.5, sh_col)
-		draw_circle(run_pts[-1], sh_w * 0.5, sh_col)
+		if _elev_band(avg) != band:
+			continue
+		var p0 := s.points[i] + _elev_shadow_offset(e0)
+		var p1 := s.points[i + 1] + _elev_shadow_offset(e1)
+		var hw0 := lerpf(11.5, 17.5, clampf(e0 * 0.5, 0.0, 1.0))
+		var hw1 := lerpf(11.5, 17.5, clampf(e1 * 0.5, 0.0, 1.0))
+		var a0 := clampf(e0 * 0.24, 0.0, 0.34)
+		var a1 := clampf(e1 * 0.24, 0.0, 0.34)
+		var c0 := Color(0.12, 0.14, 0.20, a0)
+		var c1 := Color(0.12, 0.14, 0.20, a1)
+		_draw_quad_segment(p0, p1, perps[i], perps[i + 1], hw0, hw1, c0, c1)
+
+		if (band == 2 or band == 4) and i % 4 == 0:
+			var pier_col := Color("#64748B") if band == 2 else Color("#6D28D9")
+			var off := _elev_shadow_offset(e0)
+			draw_line(s.points[i], s.points[i] + off * 0.9, ROAD_OUTLINE, 6.5, true)
+			draw_line(s.points[i], s.points[i] + off * 0.9, pier_col, 3.8, true)
 
 
 func _draw_stroke_band_body(s: RoadStroke, band: int, outline_pass: bool) -> void:
+	if s.points.size() < 2:
+		return
 	var is_ramp := (band == 1 or band == 3)
+	var perps := _compute_vertex_perps(s.points)
 	var dist_accum := 0.0
-	var run_pts := PackedVector2Array()
+	var last_idx := s.points.size() - 1
 
-	for i in range(s.points.size() - 1):
+	for i in range(last_idx):
 		var p0 := s.points[i]
 		var p1 := s.points[i + 1]
 		var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
 		var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
 		var avg := 0.5 * (e0 + e1)
-		if _elev_band(avg) == band:
-			if outline_pass and is_ramp:
-				var local_t := clampf(avg - float(floori(avg)), 0.0, 1.0)
-				var base_out := 23.0 if band == 1 else 33.0
-				var top_out := 33.0 if band == 1 else 37.0
-				var out_w := lerpf(base_out, top_out, local_t)
-				var wall_w := lerpf(base_out - 3.0, top_out - 4.0, local_t)
-				var wall_col := RAMP_WALL_1.lerp(BRIDGE_1_RAIL, local_t) if band == 1 else BRIDGE_1_RAIL.lerp(BRIDGE_2_RAIL, local_t)
-				var deck_w := lerpf(19.0, 26.0 if band == 1 else 30.0, local_t)
-				var deck_col := Color("#CBD5E1").lerp(BRIDGE_1_DECK, local_t) if band == 1 else BRIDGE_1_DECK.lerp(BRIDGE_2_DECK, local_t)
+		if _elev_band(avg) != band:
+			continue
 
-				draw_line(p0, p1, ROAD_OUTLINE, out_w, true)
-				draw_circle(p0, out_w * 0.5, ROAD_OUTLINE)
-				draw_circle(p1, out_w * 0.5, ROAD_OUTLINE)
-				draw_line(p0, p1, wall_col, wall_w, true)
-				draw_circle(p0, wall_w * 0.5, wall_col)
-				draw_circle(p1, wall_w * 0.5, wall_col)
-				draw_line(p0, p1, deck_col, deck_w, true)
-				draw_circle(p0, deck_w * 0.5, deck_col)
-				draw_circle(p1, deck_w * 0.5, deck_col)
-				continue
+		var n0 := perps[i]
+		var n1 := perps[i + 1]
 
-			if run_pts.is_empty():
-				run_pts.append(p0)
-			run_pts.append(p1)
+		if outline_pass:
+			var out0 := _outer_half_width(e0)
+			var out1 := _outer_half_width(e1)
+			_draw_quad_segment(p0, p1, n0, n1, out0, out1, ROAD_OUTLINE, ROAD_OUTLINE)
+			if i == 0:
+				draw_circle(p0, out0, ROAD_OUTLINE)
+			if i + 1 == last_idx:
+				draw_circle(p1, out1, ROAD_OUTLINE)
 
-			if not outline_pass:
-				if is_ramp:
-					# Draw uphill slope chevron markings ON TOP of asphalt after flushing or per segment below
-					pass
-				else:
-					var seg_len := p0.distance_to(p1)
-					dist_accum += seg_len
-					if dist_accum >= 44.0 or (i == 0 and seg_len >= 10.0):
-						dist_accum = 0.0
-						var mid := p0.lerp(p1, 0.5)
-						var dir := (p1 - p0).normalized()
-						_draw_chevron(mid, dir, Color(1, 1, 1, 0.65), 4.5)
+			if band >= 1:
+				var rail0 := _rail_half_width(e0)
+				var rail1 := _rail_half_width(e1)
+				var rc0 := _rail_color(e0)
+				var rc1 := _rail_color(e1)
+				_draw_quad_segment(p0, p1, n0, n1, rail0, rail1, rc0, rc1)
+				if i == 0:
+					draw_circle(p0, rail0, rc0)
+				if i + 1 == last_idx:
+					draw_circle(p1, rail1, rc1)
+
+				var deck0 := _deck_half_width(e0)
+				var deck1 := _deck_half_width(e1)
+				var dc0 := _deck_color(e0)
+				var dc1 := _deck_color(e1)
+				_draw_quad_segment(p0, p1, n0, n1, deck0, deck1, dc0, dc1)
+				if i == 0:
+					draw_circle(p0, deck0, dc0)
+				if i + 1 == last_idx:
+					draw_circle(p1, deck1, dc1)
+
+				# Subtle side slope tick marks on ramp bevels (every 2nd segment)
+				if is_ramp and i % 2 == 0:
+					var mid := p0.lerp(p1, 0.5)
+					var dir := (p1 - p0).normalized()
+					var perp := Vector2(-dir.y, dir.x)
+					var inner_r := lerpf(deck0, deck1, 0.5) - 0.5
+					var outer_r := lerpf(rail0, rail1, 0.5) + 0.5
+					var tick_col := Color(1, 1, 1, 0.72)
+					draw_line(mid + perp * inner_r, mid + perp * outer_r, tick_col, 1.8, true)
+					draw_line(mid - perp * inner_r, mid - perp * outer_r, tick_col, 1.8, true)
 		else:
-			_flush_band_run(s, run_pts, band, outline_pass)
-			run_pts.clear()
+			_draw_quad_segment(p0, p1, n0, n1, 10.0, 10.0, ROAD_FILL, ROAD_FILL)
+			if i == 0:
+				draw_circle(p0, 10.0, ROAD_FILL)
+			if i + 1 == last_idx:
+				draw_circle(p1, 10.0, ROAD_FILL)
 
-	_flush_band_run(s, run_pts, band, outline_pass)
+			if s.is_fixed:
+				var term_col := level.get_color(s.color_id)
+				var inner_col := term_col.lerp(ROAD_FILL, 0.45)
+				_draw_quad_segment(p0, p1, n0, n1, 7.5, 7.5, inner_col, inner_col)
+				if i == 0:
+					draw_circle(p0, 7.5, inner_col)
+				if i + 1 == last_idx:
+					draw_circle(p1, 7.5, inner_col)
 
-	# Pass 3 overlays drawn cleanly on top of asphalt: uphill slope bars for ramps & guardrail post dots for bridges
-	if not outline_pass:
-		if is_ramp:
-			for i in range(s.points.size() - 1):
-				var p0 := s.points[i]
-				var p1 := s.points[i + 1]
-				var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
-				var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
-				var avg := 0.5 * (e0 + e1)
-				if _elev_band(avg) != band:
-					continue
-				var local_t := clampf(avg - float(floori(avg)), 0.0, 1.0)
-				var dir := (p1 - p0).normalized()
-				var uphill_dir := dir if e1 >= e0 else -dir
+			# Crisp directional arrows across all bands (Ground, Ramps, Pont 1, Pont 2)
+			var seg_len := p0.distance_to(p1)
+			dist_accum += seg_len
+			if dist_accum >= 44.0 or (i == 0 and seg_len >= 10.0):
+				dist_accum = 0.0
 				var mid := p0.lerp(p1, 0.5)
-				var bar_col := BRIDGE_1_DECK if band == 1 else BRIDGE_2_DECK
-				_draw_chevron(mid, uphill_dir, Color(bar_col.r, bar_col.g, bar_col.b, 0.92), 5.5)
-				var perp := Vector2(-dir.y, dir.x)
-				var rail_off := lerpf(10.0, 14.0 if band == 1 else 16.0, local_t)
-				draw_circle(mid + perp * rail_off, 1.8, Color.WHITE)
-				draw_circle(mid - perp * rail_off, 1.8, Color.WHITE)
-		elif band == 2 or band == 4:
-			var post_off := 13.8 if band == 2 else 15.8
-			for i in range(0, s.points.size() - 1, 2):
-				var p0 := s.points[i]
-				var p1 := s.points[i + 1]
-				var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
-				var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
-				if _elev_band(0.5 * (e0 + e1)) != band:
-					continue
+				var dir := (p1 - p0).normalized()
+				_draw_dir_arrow(mid, dir, Color(1.0, 1.0, 1.0, 0.82), 5.2)
+
+			# Bridge guardrail post dots
+			if (band == 2 or band == 4) and i % 2 == 0:
 				var dir := (p1 - p0).normalized()
 				var perp := Vector2(-dir.y, dir.x)
 				var mid := p0.lerp(p1, 0.5)
+				var post_off := 14.3 if band == 2 else 16.6
 				draw_circle(mid + perp * post_off, 2.0, Color.WHITE)
 				draw_circle(mid - perp * post_off, 2.0, Color.WHITE)
 				if band == 4:
@@ -313,40 +299,75 @@ func _draw_stroke_band_body(s: RoadStroke, band: int, outline_pass: bool) -> voi
 					draw_circle(mid - perp * (post_off - 2.6), 1.4, BRIDGE_2_DECK)
 
 
-func _flush_band_run(s: RoadStroke, run_pts: PackedVector2Array, band: int, outline_pass: bool) -> void:
-	if run_pts.size() < 2:
-		return
-	if outline_pass:
-		var out_w := 23.0
-		if band == 2:
-			out_w = 33.0
-		elif band == 4:
-			out_w = 37.0
-		draw_polyline(run_pts, ROAD_OUTLINE, out_w, true)
-		draw_circle(run_pts[0], out_w * 0.5, ROAD_OUTLINE)
-		draw_circle(run_pts[-1], out_w * 0.5, ROAD_OUTLINE)
-		if band == 2 or band == 4:
-			var rail_w := 30.0 if band == 2 else 34.0
-			var rail_col := BRIDGE_1_RAIL if band == 2 else BRIDGE_2_RAIL
-			draw_polyline(run_pts, rail_col, rail_w, true)
-			draw_circle(run_pts[0], rail_w * 0.5, rail_col)
-			draw_circle(run_pts[-1], rail_w * 0.5, rail_col)
+func _outer_half_width(e: float) -> float:
+	if e <= 1.0:
+		return lerpf(12.5, 17.0, clampf(e, 0.0, 1.0))
+	return lerpf(17.0, 19.5, clampf(e - 1.0, 0.0, 1.0))
 
-			var deck_w := 24.5 if band == 2 else 28.0
-			var deck_col := BRIDGE_1_DECK if band == 2 else BRIDGE_2_DECK
-			draw_polyline(run_pts, deck_col, deck_w, true)
-			draw_circle(run_pts[0], deck_w * 0.5, deck_col)
-			draw_circle(run_pts[-1], deck_w * 0.5, deck_col)
-	else:
-		draw_polyline(run_pts, ROAD_FILL, 18.0, true)
-		draw_circle(run_pts[0], 9.0, ROAD_FILL)
-		draw_circle(run_pts[-1], 9.0, ROAD_FILL)
-		if s.is_fixed:
-			var term_col := level.get_color(s.color_id)
-			var inner_col := term_col.lerp(ROAD_FILL, 0.45)
-			draw_polyline(run_pts, inner_col, 14.0, true)
-			draw_circle(run_pts[0], 7.0, inner_col)
-			draw_circle(run_pts[-1], 7.0, inner_col)
+
+func _rail_half_width(e: float) -> float:
+	if e <= 1.0:
+		return lerpf(11.0, 15.5, clampf(e, 0.0, 1.0))
+	return lerpf(15.5, 18.0, clampf(e - 1.0, 0.0, 1.0))
+
+
+func _deck_half_width(e: float) -> float:
+	if e <= 1.0:
+		return lerpf(10.0, 12.8, clampf(e, 0.0, 1.0))
+	return lerpf(12.8, 14.8, clampf(e - 1.0, 0.0, 1.0))
+
+
+func _rail_color(e: float) -> Color:
+	if e <= 1.0:
+		return RAMP_WALL_1.lerp(BRIDGE_1_RAIL, clampf(e, 0.0, 1.0))
+	return BRIDGE_1_RAIL.lerp(BRIDGE_2_RAIL, clampf(e - 1.0, 0.0, 1.0))
+
+
+func _deck_color(e: float) -> Color:
+	if e <= 1.0:
+		return Color("#CBD5E1").lerp(BRIDGE_1_DECK, clampf(e, 0.0, 1.0))
+	return BRIDGE_1_DECK.lerp(BRIDGE_2_DECK, clampf(e - 1.0, 0.0, 1.0))
+
+
+func _compute_vertex_perps(pts: PackedVector2Array) -> PackedVector2Array:
+	var n := pts.size()
+	var perps := PackedVector2Array()
+	perps.resize(n)
+	if n < 2:
+		return perps
+	for i in range(n):
+		var d_prev := (pts[i] - pts[i - 1]).normalized() if i > 0 else (pts[1] - pts[0]).normalized()
+		var d_next := (pts[i + 1] - pts[i]).normalized() if i < n - 1 else (pts[n - 1] - pts[n - 2]).normalized()
+		var n_prev := Vector2(-d_prev.y, d_prev.x)
+		var n_next := Vector2(-d_next.y, d_next.x)
+		var avg := n_prev + n_next
+		if avg.length_squared() < 0.05:
+			perps[i] = n_prev
+		else:
+			perps[i] = avg.normalized()
+	return perps
+
+
+func _draw_quad_segment(
+	p0: Vector2, p1: Vector2,
+	n0: Vector2, n1: Vector2,
+	hw0: float, hw1: float,
+	c0: Color, c1: Color
+) -> void:
+	var v0 := p0 - n0 * hw0
+	var v1 := p1 - n1 * hw1
+	var v2 := p1 + n1 * hw1
+	var v3 := p0 + n0 * hw0
+	var seg_dir := p1 - p0
+	if seg_dir.length_squared() < 0.01:
+		return
+	if (v1 - v0).dot(seg_dir) <= 0.0 or (v2 - v3).dot(seg_dir) <= 0.0:
+		draw_line(p0, p1, c0.lerp(c1, 0.5), hw0 + hw1, true)
+		return
+	draw_polygon(
+		PackedVector2Array([v0, v1, v2, v3]),
+		PackedColorArray([c0, c1, c1, c0])
+	)
 
 
 func _draw_terminal_badges() -> void:
@@ -478,31 +499,24 @@ func _draw_editor_overlays() -> void:
 		var valid := bool(preview.get("valid", true))
 		var col := Color(0.18, 0.62, 0.56, 0.72) if valid else Color(0.92, 0.24, 0.28, 0.75)
 		var prev_elevs: PackedFloat32Array = preview.get("elevations", PackedFloat32Array())
+		var p_perps := _compute_vertex_perps(prev_pts)
 		for i in range(prev_pts.size() - 1):
 			var e0 := prev_elevs[i] if i < prev_elevs.size() else float(target_elevation)
 			var e1 := prev_elevs[i + 1] if (i + 1) < prev_elevs.size() else e0
-			var band := _elev_band(0.5 * (e0 + e1))
-			if band == 2:
-				draw_line(prev_pts[i], prev_pts[i + 1], Color(BRIDGE_1_RAIL.r, BRIDGE_1_RAIL.g, BRIDGE_1_RAIL.b, 0.85), 29.0, true)
-			elif band == 4:
-				draw_line(prev_pts[i], prev_pts[i + 1], Color(BRIDGE_2_RAIL.r, BRIDGE_2_RAIL.g, BRIDGE_2_RAIL.b, 0.85), 33.0, true)
-			elif band == 1 or band == 3:
-				var rcol := BRIDGE_1_RAIL if band == 1 else BRIDGE_2_RAIL
-				draw_line(prev_pts[i], prev_pts[i + 1], Color(rcol.r, rcol.g, rcol.b, 0.55), 24.0, true)
-		draw_polyline(prev_pts, col, 18.0, true)
-		draw_circle(prev_pts[0], 9.0, col)
-		draw_circle(prev_pts[-1], 9.0, col)
-		for i in range(prev_pts.size() - 1):
-			var e0 := prev_elevs[i] if i < prev_elevs.size() else float(target_elevation)
-			var e1 := prev_elevs[i + 1] if (i + 1) < prev_elevs.size() else e0
-			var band := _elev_band(0.5 * (e0 + e1))
-			if band == 1 or band == 3:
-				var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
-				var up_dir := dir if e1 >= e0 else -dir
-				_draw_chevron(prev_pts[i].lerp(prev_pts[i + 1], 0.5), up_dir, Color("#FEF08A"), 5.0)
-			elif i % 3 == 0:
-				var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
-				_draw_chevron(prev_pts[i].lerp(prev_pts[i + 1], 0.5), dir, Color.WHITE, 4.0)
+			if e0 > 0.05 or e1 > 0.05:
+				var hw0 := _rail_half_width(e0)
+				var hw1 := _rail_half_width(e1)
+				var rc0 := _rail_color(e0)
+				var rc1 := _rail_color(e1)
+				rc0.a = 0.78
+				rc1.a = 0.78
+				_draw_quad_segment(prev_pts[i], prev_pts[i + 1], p_perps[i], p_perps[i + 1], hw0, hw1, rc0, rc1)
+		draw_polyline(prev_pts, col, 20.0, true)
+		draw_circle(prev_pts[0], 10.0, col)
+		draw_circle(prev_pts[-1], 10.0, col)
+		for i in range(0, prev_pts.size() - 1, 3):
+			var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
+			_draw_dir_arrow(prev_pts[i].lerp(prev_pts[i + 1], 0.5), dir, Color(1, 1, 1, 0.85), 5.0)
 
 		var bad_pts: PackedVector2Array = preview.get("invalid_points", PackedVector2Array())
 		for bp in bad_pts:
@@ -544,29 +558,30 @@ func _draw_cars() -> void:
 		var col: Color = car["color"]
 
 		# Drop shadow
-		var sh_off := Vector2(2.0 + elev * 3.0, 3.0 + elev * 4.0)
-		_draw_rotated_box(pos + sh_off, ang, Vector2(15.0, 9.0), Color(0, 0, 0, 0.22))
+		var sh_off := Vector2(2.5 + elev * 3.5, 3.5 + elev * 4.5)
+		_draw_rotated_box(pos + sh_off, ang, Vector2(22.0, 13.0), Color(0, 0, 0, 0.24))
 
-		# Car body
-		_draw_rotated_box(pos, ang, Vector2(15.0, 9.5), ROAD_OUTLINE)
-		_draw_rotated_box(pos, ang, Vector2(12.5, 7.0), col)
+		# Car body (chunky toy-car silhouette)
+		_draw_rotated_box(pos, ang, Vector2(22.0, 13.5), ROAD_OUTLINE)
+		_draw_rotated_box(pos, ang, Vector2(19.0, 10.5), col)
 
-		# Windshield
+		# Front windshield & subtle rear window
 		var fwd := Vector2.from_angle(ang)
-		_draw_rotated_box(pos + fwd * 2.2, ang, Vector2(3.5, 5.4), Color("#E0F2FE"))
+		_draw_rotated_box(pos + fwd * 3.4, ang, Vector2(5.2, 8.0), Color("#E0F2FE"))
+		_draw_rotated_box(pos - fwd * 4.5, ang, Vector2(2.6, 7.2), Color(0.85, 0.94, 1.0, 0.7))
 
 		# Brake lights
 		if bool(car["braking"]):
 			var perp := Vector2(-fwd.y, fwd.x)
-			draw_circle(pos - fwd * 5.8 + perp * 2.2, 1.5, Color("#FF2E2E"))
-			draw_circle(pos - fwd * 5.8 - perp * 2.2, 1.5, Color("#FF2E2E"))
+			draw_circle(pos - fwd * 8.6 + perp * 3.3, 2.2, Color("#FF2E2E"))
+			draw_circle(pos - fwd * 8.6 - perp * 3.3, 2.2, Color("#FF2E2E"))
 
 		# Warning bubble if stuck for a while
 		if bool(car["jammed"]) or float(car["wait_time"]) > 2.5:
-			var bubble_pos := pos + Vector2(0.0, -16.0)
-			draw_circle(bubble_pos, 7.5, Color("#EF4444"))
-			draw_arc(bubble_pos, 7.5, 0.0, TAU, 14, Color.WHITE, 1.5, true)
-			draw_string(ThemeDB.fallback_font, bubble_pos + Vector2(-2.0, 4.0), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
+			var bubble_pos := pos + Vector2(0.0, -19.0)
+			draw_circle(bubble_pos, 8.5, Color("#EF4444"))
+			draw_arc(bubble_pos, 8.5, 0.0, TAU, 14, Color.WHITE, 1.8, true)
+			draw_string(ThemeDB.fallback_font, bubble_pos + Vector2(-2.0, 4.0), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
 
 
 func _draw_rotated_box(center: Vector2, angle: float, size: Vector2, color: Color) -> void:
@@ -581,6 +596,16 @@ func _draw_rotated_box(center: Vector2, angle: float, size: Vector2, color: Colo
 		center - fwd * hx - right * hy,
 	])
 	draw_colored_polygon(pts, color)
+
+
+func _draw_dir_arrow(center: Vector2, dir: Vector2, col: Color, size: float) -> void:
+	var fwd := dir.normalized()
+	var perp := Vector2(-fwd.y, fwd.x)
+	var tip := center + fwd * (size * 1.15)
+	var left := center - fwd * (size * 0.75) + perp * (size * 0.85)
+	var tail := center - fwd * (size * 0.35)
+	var right := center - fwd * (size * 0.75) - perp * (size * 0.85)
+	draw_colored_polygon(PackedVector2Array([tip, left, tail, right]), col)
 
 
 func _draw_chevron(center: Vector2, dir: Vector2, col: Color, size: float) -> void:

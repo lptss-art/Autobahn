@@ -3,10 +3,10 @@ extends RefCounted
 
 enum State { IDLE, RUNNING, JAMMED, COMPLETED }
 
-const CAR_MIN_GAP := 28.0
-const CAR_STOP_GAP := 21.0
-const CAR_ACCEL := 170.0
-const CAR_DECEL := 340.0
+const CAR_MIN_GAP := 32.0
+const CAR_STOP_GAP := 24.0
+const CAR_ACCEL := 230.0
+const CAR_DECEL := 420.0
 const JAM_WAIT_LIMIT := 5.5
 const UNROUTED_LIMIT := 4.5
 
@@ -251,7 +251,7 @@ func _trigger_jam(reason: String, _pos: Vector2) -> void:
 
 func _is_spawn_occupied(pos: Vector2) -> bool:
 	for car in cars:
-		if float(car["elevation"]) < 0.5 and Vector2(car["pos"]).distance_to(pos) < 34.0:
+		if float(car["elevation"]) < 0.5 and Vector2(car["pos"]).distance_to(pos) < 33.0:
 			return true
 	return false
 
@@ -267,7 +267,7 @@ func _spawn_car(color_id: String, path: Array[int]) -> void:
 		"pos": Vector2.ZERO,
 		"angle": 0.0,
 		"elevation": 0.0,
-		"speed": 95.0,
+		"speed": 120.0,
 		"braking": false,
 		"wait_time": 0.0,
 		"jammed": false,
@@ -328,7 +328,7 @@ func _compute_target_speed(car: Dictionary) -> float:
 
 		var delta: Vector2 = Vector2(other["pos"]) - car_pos
 		var d := delta.length()
-		if d < 25.0 and d > 0.1:
+		if d < 27.0 and d > 0.1:
 			var other_dir := Vector2.from_angle(float(other["angle"]))
 			var forward := car_dir.dot(delta / d)
 			if forward > 0.78 and car_dir.dot(other_dir) > 0.25:
