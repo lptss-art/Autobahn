@@ -183,4 +183,118 @@ func _run_all() -> bool:
 	if not _assert(bad_sim.state == TrafficSim.State.JAMMED, "Disconnected network must trigger JAMMED"):
 		return false
 
+	# Test 6: Asymmetric Level 1 flows (0% pairs not required, proportional spawning)
+	var sp_north: Dictionary = sim._spawners[0]
+	var north_counts: Dictionary = sp_north["spawned_counts"]
+	if not _assert(int(north_counts.get("orange", 0)) == 0, "north_in must spawn 0 orange cars"):
+		return false
+	if not _assert(int(north_counts.get("green", 0)) > int(north_counts.get("blue", 0)), "north_in should spawn more green (65%) than blue (35%)"):
+		return false
+
+	# Verify missing_connections ignores 0% destinations (e.g. north_in -> orange)
+	var partial_strokes: Array = []
+	sid = 1
+	for term in lvl.terminals:
+		partial_strokes.append(RoadStroke.create_from_terminal(sid, term))
+		sid += 1
+	var asym_pairs := [
+		[Vector2(612.0, 132.0), Vector2(612.0, 568.0)], # north_in -> south_out (green)
+		[Vector2(612.0, 132.0), Vector2(900.0, 180.0), Vector2(1168.0, 384.0)], # north_in -> east_out (blue) via bridge
+		[Vector2(668.0, 568.0), Vector2(668.0, 132.0)], # south_in -> north_out (red)
+		[Vector2(668.0, 568.0), Vector2(360.0, 520.0), Vector2(112.0, 328.0)], # south_in -> west_out (orange)
+		[Vector2(1168.0, 328.0), Vector2(920.0, 200.0), Vector2(668.0, 132.0)], # east_in -> north_out (red)
+		[Vector2(1168.0, 328.0), Vector2(880.0, 440.0), Vector2(112.0, 328.0)], # east_in -> west_out (orange)
+		[Vector2(112.0, 384.0), Vector2(350.0, 530.0), Vector2(612.0, 568.0)], # west_in -> south_out (green)
+		[Vector2(112.0, 384.0), Vector2(500.0, 460.0), Vector2(920.0, 460.0), Vector2(1168.0, 384.0)], # west_in -> east_out (blue)
+	]
+	for ap in asym_pairs:
+		var pe := PackedFloat32Array()
+		for p_i in range(ap.size()):
+			pe.append(1.0 if (ap[p_i].x > 760.0 and ap[p_i].x < 1050.0) else 0.0)
+		var ar := PathRouter.build_snap_stroke(PackedVector2Array(ap), pe, lvl)
+		if bool(ar["valid"]):
+			var as_s := RoadStroke.new()
+			as_s.id = sid
+			sid += 1
+			as_s.points = ar["points"]
+			as_s.elevations = ar["elevations"]
+			partial_strokes.append(as_s)
+	var asym_graph := RoadGraph.new()
+	asym_graph.build(partial_strokes)
+	if not _assert(asym_graph.get_missing_connections(lvl).is_empty(), "Asymmetric flow connections should satisfy Level 1 without 0% pairs"):
+		return false
+
+	# Test 7: Intersection-to-intersection eraser
+	var horiz_res := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(200.0, 500.0), Vector2(600.0, 500.0)]),
+		PackedFloat32Array([0.0, 0.0]),
+		lvl
+	)
+	var v1_res := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(320.0, 440.0), Vector2(320.0, 560.0)]),
+		PackedFloat32Array([0.0, 0.0]),
+		lvl
+	)
+	var v2_res := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(480.0, 440.0), Vector2(480.0, 560.0)]),
+		PackedFloat32Array([0.0, 0.0]),
+		lvl
+	)
+	var sh := RoadStroke.new()
+	sh.id = 500
+	sh.points = horiz_res["points"]
+	sh.elevations = horiz_res["elevations"]
+	var sv1 := RoadStroke.new()
+	sv1.id = 501
+	sv1.points = v1_res["points"]
+	sv1.elevations = v1_res["elevations"]
+	var sv2 := RoadStroke.new()
+	sv2.id = 502
+	sv2.points = v2_res["points"]
+	sv2.elevations = v2_res["elevations"]
+	var span_strokes: Array = [sh, sv1, sv2]
+	var found_span := PathRouter.find_erase_span(Vector2(400.0, 500.0), span_strokes)
+	if not _assert(bool(found_span.get("found", false)), "Span eraser should find middle span"):
+		return false
+	if not _assert(int(found_span["start_idx"]) > 0 and int(found_span["end_idx"]) < sh.points.size() - 1, "Span bounds should match interior intersections"):
+		return false
+	var after_erase := PathRouter.erase_span_from_strokes(span_strokes, found_span, 600)
+	var kept_strokes: Array = after_erase["strokes"]
+	if not _assert(kept_strokes.size() == 4, "Erasing middle span of 1 horizontal + 2 vertical strokes should yield 4 strokes (2 verticals + prefix + suffix), got %d" % kept_strokes.size()):
+		return false
+
+	# Test 8: Geometric validation (hairpin turn, steep ramp, backwards terminal, valid wide curve)
+	var hairpin := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(300.0, 420.0), Vector2(380.0, 420.0), Vector2(305.0, 434.0)]),
+		PackedFloat32Array([0.0, 0.0, 0.0]),
+		lvl
+	)
+	if not _assert(not bool(hairpin["valid"]) and (hairpin["invalid_points"] as PackedVector2Array).size() > 0, "Hairpin turn should be rejected with invalid_points"):
+		return false
+
+	var steep_ramp := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(300.0, 480.0), Vector2(328.0, 480.0)]),
+		PackedFloat32Array([0.0, 1.0]),
+		lvl
+	)
+	if not _assert(not bool(steep_ramp["valid"]), "Steep < 38px ramp should be rejected"):
+		return false
+
+	var backwards_term := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(612.0, 132.0), Vector2(612.0, 80.0)]),
+		PackedFloat32Array([0.0, 0.0]),
+		lvl,
+		Vector2(0.0, 1.0)
+	)
+	if not _assert(not bool(backwards_term["valid"]), "Backwards terminal launch should be rejected"):
+		return false
+
+	var wide_curve := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(200.0, 500.0), Vector2(260.0, 440.0), Vector2(340.0, 440.0)]),
+		PackedFloat32Array([0.0, 0.0, 0.0]),
+		lvl
+	)
+	if not _assert(bool(wide_curve["valid"]), "Smooth wide curve should be valid: " + str(wide_curve["reason"])):
+		return false
+
 	return true

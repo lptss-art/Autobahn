@@ -21,6 +21,9 @@ var preview: Dictionary = {}
 var snap_waypoints: PackedVector2Array = PackedVector2Array()
 var snap_target: Dictionary = {}
 var hover_erase_id: int = -1
+var hover_erase_span: Dictionary = {}
+var hovered_terminal_id: String = ""
+var show_all_flows: bool = false
 var tool_mode: String = "draw"
 var target_elevation: int = 0
 var mouse_pos: Vector2 = Vector2.ZERO
@@ -44,6 +47,7 @@ func _draw() -> void:
 	_draw_terminal_badges()
 
 	if is_editing:
+		_draw_flow_arrows()
 		_draw_editor_overlays()
 
 	if sim != null and not sim.cars.is_empty():
@@ -147,21 +151,38 @@ func _draw_roads_by_elevation() -> void:
 
 
 func _draw_stroke_tier_shadow(s: RoadStroke, tier: int) -> void:
+	var run_pts := PackedVector2Array()
+	var run_avg := 0.0
 	for i in range(s.points.size() - 1):
 		var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
 		var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
 		var avg := 0.5 * (e0 + e1)
-		if roundi(avg) != tier or avg <= 0.15:
-			continue
-		var offset := Vector2(5.0, 7.0) * avg
-		draw_line(s.points[i] + offset, s.points[i + 1] + offset, BRIDGE_SHADOW, 26.0, true)
-		if i % 4 == 0:
-			draw_line(s.points[i], s.points[i] + Vector2(0.0, 7.0 * avg), Color("#8B8476"), 4.0, true)
+		if roundi(avg) == tier and avg > 0.15:
+			var offset := Vector2(5.0, 7.0) * avg
+			if run_pts.is_empty():
+				run_pts.append(s.points[i] + offset)
+			run_pts.append(s.points[i + 1] + offset)
+			run_avg = avg
+			if i % 4 == 0:
+				draw_line(s.points[i], s.points[i] + Vector2(0.0, 7.0 * avg), Color("#8B8476"), 4.0, true)
+		else:
+			if run_pts.size() >= 2:
+				draw_polyline(run_pts, BRIDGE_SHADOW, 26.0, true)
+				draw_circle(run_pts[0], 13.0, BRIDGE_SHADOW)
+				draw_circle(run_pts[-1], 13.0, BRIDGE_SHADOW)
+			run_pts.clear()
+	if run_pts.size() >= 2:
+		draw_polyline(run_pts, BRIDGE_SHADOW, 26.0, true)
+		draw_circle(run_pts[0], 13.0, BRIDGE_SHADOW)
+		draw_circle(run_pts[-1], 13.0, BRIDGE_SHADOW)
+		if run_avg < 0.0:
+			pass
 
 
 func _draw_stroke_tier_body(s: RoadStroke, tier: int, outline_pass: bool) -> void:
-	var is_hovered_erase := (is_editing and tool_mode == "erase" and hover_erase_id == s.id and not s.is_fixed)
 	var dist_accum := 0.0
+	var run_pts := PackedVector2Array()
+	var run_is_bridge := false
 
 	for i in range(s.points.size() - 1):
 		var p0 := s.points[i]
@@ -169,33 +190,49 @@ func _draw_stroke_tier_body(s: RoadStroke, tier: int, outline_pass: bool) -> voi
 		var e0 := s.elevations[i] if i < s.elevations.size() else 0.0
 		var e1 := s.elevations[i + 1] if (i + 1) < s.elevations.size() else e0
 		var avg := 0.5 * (e0 + e1)
-		if roundi(avg) != tier:
-			continue
+		if roundi(avg) == tier:
+			if run_pts.is_empty():
+				run_pts.append(p0)
+				run_is_bridge = (avg > 0.2)
+			run_pts.append(p1)
 
-		if outline_pass:
-			if avg > 0.2:
-				draw_line(p0, p1, ROAD_OUTLINE, 28.0, true)
-				draw_line(p0, p1, BRIDGE_DECK, 24.0, true)
-			else:
-				draw_line(p0, p1, ROAD_OUTLINE, 23.0, true)
-			if is_hovered_erase:
-				draw_line(p0, p1, ERASE_HIGHLIGHT, 30.0, true)
+			if not outline_pass:
+				var seg_len := p0.distance_to(p1)
+				dist_accum += seg_len
+				if dist_accum >= 44.0 or (i == 0 and seg_len >= 10.0):
+					dist_accum = 0.0
+					var mid := p0.lerp(p1, 0.5)
+					var dir := (p1 - p0).normalized()
+					_draw_chevron(mid, dir, Color(1, 1, 1, 0.65), 4.5)
 		else:
-			var fill_col := ROAD_FILL
-			if is_hovered_erase:
-				fill_col = Color("#9F1239")
-			draw_line(p0, p1, fill_col, 18.0, true)
-			if s.is_fixed:
-				var term_col := level.get_color(s.color_id)
-				draw_line(p0, p1, term_col.lerp(ROAD_FILL, 0.45), 14.0, true)
+			_flush_road_run(s, run_pts, run_is_bridge, outline_pass)
+			run_pts.clear()
 
-			var seg_len := p0.distance_to(p1)
-			dist_accum += seg_len
-			if dist_accum >= 44.0 or (i == 0 and seg_len >= 10.0):
-				dist_accum = 0.0
-				var mid := p0.lerp(p1, 0.5)
-				var dir := (p1 - p0).normalized()
-				_draw_chevron(mid, dir, Color(1, 1, 1, 0.65), 4.5)
+	_flush_road_run(s, run_pts, run_is_bridge, outline_pass)
+
+
+func _flush_road_run(s: RoadStroke, run_pts: PackedVector2Array, is_bridge: bool, outline_pass: bool) -> void:
+	if run_pts.size() < 2:
+		return
+	if outline_pass:
+		var out_w := 28.0 if is_bridge else 23.0
+		draw_polyline(run_pts, ROAD_OUTLINE, out_w, true)
+		draw_circle(run_pts[0], out_w * 0.5, ROAD_OUTLINE)
+		draw_circle(run_pts[-1], out_w * 0.5, ROAD_OUTLINE)
+		if is_bridge:
+			draw_polyline(run_pts, BRIDGE_DECK, 24.0, true)
+			draw_circle(run_pts[0], 12.0, BRIDGE_DECK)
+			draw_circle(run_pts[-1], 12.0, BRIDGE_DECK)
+	else:
+		draw_polyline(run_pts, ROAD_FILL, 18.0, true)
+		draw_circle(run_pts[0], 9.0, ROAD_FILL)
+		draw_circle(run_pts[-1], 9.0, ROAD_FILL)
+		if s.is_fixed:
+			var term_col := level.get_color(s.color_id)
+			var inner_col := term_col.lerp(ROAD_FILL, 0.45)
+			draw_polyline(run_pts, inner_col, 14.0, true)
+			draw_circle(run_pts[0], 7.0, inner_col)
+			draw_circle(run_pts[-1], 7.0, inner_col)
 
 
 func _draw_terminal_badges() -> void:
@@ -228,21 +265,117 @@ func _draw_terminal_badges() -> void:
 		var font := ThemeDB.fallback_font
 		draw_string(font, badge_pos + Vector2(-5.0, 5.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
 
+		# Mini proportional traffic demand bar beside each IN terminal
+		if is_in:
+			var flows: Dictionary = term.get("flows", {})
+			if not flows.is_empty():
+				var bar_w := 44.0
+				var bar_h := 9.0
+				var bar_pos := Vector2.ZERO
+				if absf(dir.y) > 0.5:
+					var side_x := 16.0 if outer.x > 640.0 else -(bar_w + 16.0)
+					var stub_mid_y := outer.lerp(tip, 0.5).y
+					bar_pos = Vector2(outer.x + side_x, stub_mid_y + (12.0 if outer.y < 360.0 else -20.0))
+				else:
+					var y_off := 18.0 if outer.x < 640.0 else -(18.0 + bar_h)
+					var x_start := tip.x - bar_w - 8.0 if outer.x < 640.0 else tip.x + 8.0
+					bar_pos = Vector2(x_start, outer.y + y_off)
+				var x_cur := bar_pos.x
+				for fk in flows.keys():
+					var w := float(flows[fk])
+					var seg_w := bar_w * w
+					var fcol := level.get_color(str(fk))
+					draw_rect(Rect2(Vector2(x_cur, bar_pos.y), Vector2(seg_w, bar_h)), fcol, true)
+					x_cur += seg_w
+				draw_rect(Rect2(bar_pos, Vector2(bar_w, bar_h)), ROAD_OUTLINE, false, 1.8)
+
+
+func _draw_flow_arrows() -> void:
+	for term in level.terminals:
+		if str(term["type"]) != "in":
+			continue
+		var tid := str(term["id"])
+		if not show_all_flows and hovered_terminal_id != tid:
+			continue
+		var flows: Dictionary = term.get("flows", {})
+		if flows.is_empty():
+			continue
+
+		var in_pts: PackedVector2Array = term["points"]
+		var in_tip := in_pts[-1]
+		var in_dir := (in_pts[-1] - in_pts[0]).normalized()
+		var flow_idx := 0
+		for target_color_var in flows.keys():
+			var target_color := str(target_color_var)
+			var weight := float(flows[target_color_var])
+			if weight <= 0.0:
+				continue
+			var out_term := level.get_out_terminal_for_color(target_color)
+			if out_term.is_empty():
+				continue
+			var out_pts: PackedVector2Array = out_term["points"]
+			var out_tip := out_pts[0]
+			var col := level.get_color(target_color)
+
+			var chord := out_tip - in_tip
+			var perp := Vector2(-chord.y, chord.x).normalized()
+			var curve_sign := -1.0 if (flow_idx % 2 == 0) else 1.0
+			var ctrl := in_tip.lerp(out_tip, 0.5) + in_dir * 75.0 + perp * (48.0 * curve_sign)
+
+			var curve_pts := PackedVector2Array()
+			var steps := 24
+			for s in range(steps + 1):
+				var t := float(s) / float(steps)
+				var a := in_tip.lerp(ctrl, t)
+				var b := ctrl.lerp(out_tip, t)
+				curve_pts.append(a.lerp(b, t))
+
+			var line_w := lerpf(4.0, 14.0, weight)
+			draw_polyline(curve_pts, Color(col.r, col.g, col.b, 0.36), line_w, true)
+
+			var tip_idx := curve_pts.size() - 2
+			var arrow_dir := (curve_pts[tip_idx + 1] - curve_pts[tip_idx]).normalized()
+			_draw_chevron(curve_pts[tip_idx], arrow_dir, Color(col.r, col.g, col.b, 0.85), 6.5 + weight * 4.0)
+
+			var label_pt := curve_pts[int(steps * 0.36)]
+			var pct_text := "%d%%" % roundi(weight * 100.0)
+			var box := Rect2(label_pt - Vector2(18.0, 10.0), Vector2(36.0, 19.0))
+			draw_rect(box, Color("#FFFDF7"), true)
+			draw_rect(box, col, false, 2.0)
+			draw_string(ThemeDB.fallback_font, label_pt + Vector2(-12.0, 4.0), pct_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, ROAD_OUTLINE)
+			flow_idx += 1
+
 
 func _draw_editor_overlays() -> void:
+	# Intersection-to-intersection erase span highlight
+	if tool_mode == "erase" and bool(hover_erase_span.get("found", false)):
+		var span_pts: PackedVector2Array = hover_erase_span["points"]
+		if span_pts.size() >= 2:
+			draw_polyline(span_pts, ERASE_HIGHLIGHT, 28.0, true)
+			draw_polyline(span_pts, Color("#9F1239"), 18.0, true)
+			draw_circle(span_pts[0], 7.0, ERASE_HIGHLIGHT)
+			draw_circle(span_pts[-1], 7.0, ERASE_HIGHLIGHT)
+			draw_arc(span_pts[0], 7.0, 0.0, TAU, 14, Color.WHITE, 2.0, true)
+			draw_arc(span_pts[-1], 7.0, 0.0, TAU, 14, Color.WHITE, 2.0, true)
+
 	# Active preview stroke
 	var prev_pts: PackedVector2Array = preview.get("points", PackedVector2Array())
 	if prev_pts.size() >= 2:
 		var valid := bool(preview.get("valid", true))
 		var col := Color(0.18, 0.62, 0.56, 0.72) if valid else Color(0.92, 0.24, 0.28, 0.75)
-		var elevs: PackedFloat32Array = preview.get("elevations", PackedFloat32Array())
-		for i in range(prev_pts.size() - 1):
-			var e := elevs[i] if i < elevs.size() else float(target_elevation)
-			var w := 22.0 if e > 0.2 else 18.0
-			draw_line(prev_pts[i], prev_pts[i + 1], col, w, true)
-			if i % 3 == 0:
-				var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
-				_draw_chevron(prev_pts[i].lerp(prev_pts[i + 1], 0.5), dir, Color.WHITE, 4.0)
+		draw_polyline(prev_pts, col, 20.0, true)
+		draw_circle(prev_pts[0], 10.0, col)
+		draw_circle(prev_pts[-1], 10.0, col)
+		for i in range(0, prev_pts.size() - 1, 3):
+			var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
+			_draw_chevron(prev_pts[i].lerp(prev_pts[i + 1], 0.5), dir, Color.WHITE, 4.0)
+
+		var bad_pts: PackedVector2Array = preview.get("invalid_points", PackedVector2Array())
+		for bp in bad_pts:
+			draw_circle(bp, 9.5, Color(0.94, 0.27, 0.27, 0.35))
+			draw_arc(bp, 9.5, 0.0, TAU, 16, Color("#DC2626"), 2.4, true)
+			draw_line(bp + Vector2(-4, -4), bp + Vector2(4, 4), Color("#DC2626"), 2.2, true)
+			draw_line(bp + Vector2(-4, 4), bp + Vector2(4, -4), Color("#DC2626"), 2.2, true)
 
 	# Snap waypoints pins
 	for i in range(snap_waypoints.size()):

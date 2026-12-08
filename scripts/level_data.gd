@@ -31,8 +31,9 @@ static func create_level_1() -> LevelData:
 			"type": "in",
 			"color_id": "red",
 			"label": "N",
-			"spawn_interval": 1.5,
+			"spawn_interval": 1.25,
 			"spawn_offset": 0.1,
+			"flows": {"green": 0.65, "blue": 0.35},
 			"points": PackedVector2Array([Vector2(612.0, 56.0), Vector2(612.0, 132.0)]),
 		},
 		{
@@ -47,8 +48,9 @@ static func create_level_1() -> LevelData:
 			"type": "in",
 			"color_id": "blue",
 			"label": "E",
-			"spawn_interval": 1.5,
+			"spawn_interval": 1.65,
 			"spawn_offset": 0.45,
+			"flows": {"orange": 0.70, "red": 0.30},
 			"points": PackedVector2Array([Vector2(1244.0, 328.0), Vector2(1168.0, 328.0)]),
 		},
 		{
@@ -63,8 +65,9 @@ static func create_level_1() -> LevelData:
 			"type": "in",
 			"color_id": "green",
 			"label": "S",
-			"spawn_interval": 1.5,
+			"spawn_interval": 1.35,
 			"spawn_offset": 0.8,
+			"flows": {"red": 0.60, "orange": 0.40},
 			"points": PackedVector2Array([Vector2(668.0, 644.0), Vector2(668.0, 568.0)]),
 		},
 		{
@@ -79,8 +82,9 @@ static func create_level_1() -> LevelData:
 			"type": "in",
 			"color_id": "orange",
 			"label": "O",
-			"spawn_interval": 1.5,
+			"spawn_interval": 1.85,
 			"spawn_offset": 1.15,
+			"flows": {"blue": 0.55, "green": 0.45},
 			"points": PackedVector2Array([Vector2(36.0, 384.0), Vector2(112.0, 384.0)]),
 		},
 		{
@@ -129,6 +133,36 @@ func get_other_color_ids(source_color_id: String) -> Array[String]:
 		if str(key) != source_color_id:
 			out.append(str(key))
 	return out
+
+
+func get_terminal_flows(terminal_id: String) -> Dictionary:
+	for term in terminals:
+		if str(term["id"]) == terminal_id:
+			return term.get("flows", {})
+	return {}
+
+
+func get_out_terminal_for_color(color_id: String) -> Dictionary:
+	for term in terminals:
+		if str(term["type"]) == "out" and str(term["color_id"]) == color_id:
+			return term
+	return {}
+
+
+func find_terminal_at(pos: Vector2, radius: float = 46.0) -> Dictionary:
+	var best_term: Dictionary = {}
+	var best_dist := radius
+	for term in terminals:
+		if str(term["type"]) != "in":
+			continue
+		var pts: PackedVector2Array = term["points"]
+		if pts.size() < 2:
+			continue
+		var d := _dist_point_to_segment(pos, pts[0], pts[1])
+		if d < best_dist:
+			best_dist = d
+			best_term = term
+	return best_term
 
 
 func is_point_in_solid(p: Vector2, margin: float = 0.0) -> bool:

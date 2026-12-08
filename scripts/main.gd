@@ -31,6 +31,10 @@ var snap_elevs: PackedFloat32Array = PackedFloat32Array()
 var snap_target: Dictionary = {}
 var preview: Dictionary = {}
 var hover_erase_id: int = -1
+var hover_erase_span: Dictionary = {}
+var hovered_terminal_id: String = ""
+var show_all_flows: bool = false
+var start_term_dir: Vector2 = Vector2.ZERO
 var mouse_pos: Vector2 = Vector2(640.0, 360.0)
 
 
@@ -93,6 +97,8 @@ func _handle_key(event: InputEventKey) -> void:
 			_on_elevation_selected(2)
 		KEY_E:
 			_on_tool_selected("erase" if tool_mode != "erase" else "draw")
+		KEY_F:
+			_on_flows_toggled(not show_all_flows)
 		KEY_SPACE:
 			if sim.state == TrafficSim.State.IDLE:
 				_on_play_toggle()
@@ -113,26 +119,34 @@ func _handle_mouse_motion() -> void:
 	if not editing:
 		return
 
+	var hovered_term := level.find_terminal_at(mouse_pos)
+	hovered_terminal_id = str(hovered_term.get("id", ""))
+
 	if tool_mode == "erase":
-		hover_erase_id = _find_erasable_stroke(mouse_pos)
+		hover_erase_span = PathRouter.find_erase_span(mouse_pos, strokes)
+		hover_erase_id = int(hover_erase_span.get("stroke_id", -1))
 		snap_target = {}
 		_sync_views()
 		return
 
 	hover_erase_id = -1
+	hover_erase_span = {}
 	snap_target = PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
+	var end_dir := Vector2.ZERO
+	if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "out":
+		end_dir = snap_target.get("terminal_dir", Vector2.ZERO)
 
 	if draw_phase == DrawPhase.PENDING_PRESS:
 		if mouse_pos.distance_to(press_pos) > DRAG_THRESHOLD:
 			draw_phase = DrawPhase.FREEHAND
 			raw_pts.append(mouse_pos)
 			raw_elevs.append(float(target_elevation))
-			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level, start_term_dir, end_dir)
 	elif draw_phase == DrawPhase.FREEHAND:
 		if raw_pts.is_empty() or mouse_pos.distance_to(raw_pts[-1]) >= 6.0:
 			raw_pts.append(mouse_pos)
 			raw_elevs.append(float(target_elevation))
-			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+			preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level, start_term_dir, end_dir)
 	elif draw_phase == DrawPhase.SNAP_CHAIN:
 		var preview_pts := snap_waypoints.duplicate()
 		var preview_elevs := snap_elevs.duplicate()
@@ -143,7 +157,7 @@ func _handle_mouse_motion() -> void:
 		if preview_pts.is_empty() or end_pos.distance_to(preview_pts[-1]) >= 8.0:
 			preview_pts.append(end_pos)
 			preview_elevs.append(end_elev)
-			preview = PathRouter.build_snap_stroke(preview_pts, preview_elevs, level)
+			preview = PathRouter.build_snap_stroke(preview_pts, preview_elevs, level, start_term_dir, end_dir)
 		else:
 			preview = {}
 
@@ -162,14 +176,14 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 		_on_elevation_selected(maxi(0, target_elevation - 1))
 		return
 
-	# Right click commits snap chain or erases hovered stroke
+	# Right click commits snap chain or erases hovered span
 	if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 		if draw_phase == DrawPhase.SNAP_CHAIN:
 			_commit_snap_chain()
 		else:
-			var sid := _find_erasable_stroke(mouse_pos)
-			if sid >= 0:
-				_erase_stroke(sid)
+			var span := PathRouter.find_erase_span(mouse_pos, strokes)
+			if bool(span.get("found", false)):
+				_erase_span(span)
 		return
 
 	if event.button_index != MOUSE_BUTTON_LEFT:
@@ -177,9 +191,9 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 
 	if tool_mode == "erase":
 		if event.pressed:
-			var sid := _find_erasable_stroke(mouse_pos)
-			if sid >= 0:
-				_erase_stroke(sid)
+			var span := PathRouter.find_erase_span(mouse_pos, strokes)
+			if bool(span.get("found", false)):
+				_erase_span(span)
 		return
 
 	# Draw mode (Hybrid: Hold = Freehand, Click = Snap point)
@@ -196,6 +210,7 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			start_elev = 0.0
 
 		if draw_phase != DrawPhase.SNAP_CHAIN:
+			start_term_dir = snap_target.get("terminal_dir", Vector2.ZERO) if (bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "in") else Vector2.ZERO
 			draw_phase = DrawPhase.PENDING_PRESS
 			raw_pts = PackedVector2Array([start_pos])
 			raw_elevs = PackedFloat32Array([start_elev])
@@ -205,12 +220,14 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			var end_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
 			var end_pos: Vector2 = end_snap["pos"] if bool(end_snap.get("snapped", false)) else mouse_pos
 			var end_elev := float(target_elevation)
+			var end_dir := Vector2.ZERO
 			if bool(end_snap.get("snapped", false)) and str(end_snap.get("terminal_type", "")) == "out":
 				end_elev = 0.0
+				end_dir = end_snap.get("terminal_dir", Vector2.ZERO)
 			raw_pts.append(end_pos)
 			raw_elevs.append(end_elev)
 
-			var res := PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level)
+			var res := PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level, start_term_dir, end_dir)
 			if bool(res["valid"]):
 				_commit_new_stroke(res["points"], res["elevations"])
 			else:
@@ -230,24 +247,26 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			var pt: Vector2 = click_snap["pos"] if bool(click_snap.get("snapped", false)) else mouse_pos
 			var elev := float(target_elevation)
 			var snapped_to_target := bool(click_snap.get("snapped", false))
+			var end_dir := Vector2.ZERO
 			if snapped_to_target and str(click_snap.get("terminal_type", "")) == "out":
 				elev = 0.0
+				end_dir = click_snap.get("terminal_dir", Vector2.ZERO)
 
 			if snap_waypoints.is_empty() or pt.distance_to(snap_waypoints[-1]) >= 8.0:
 				snap_waypoints.append(pt)
 				snap_elevs.append(elev)
 				# Auto-finish when clicking onto an OUT terminal or existing road after >= 1 prior point
 				if snapped_to_target and str(click_snap.get("terminal_type", "")) != "in" and snap_waypoints.size() >= 2:
-					_commit_snap_chain()
+					_commit_snap_chain(end_dir)
 					return
-				preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level)
+				preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir, end_dir)
 
 	_sync_views()
 
 
-func _commit_snap_chain() -> void:
+func _commit_snap_chain(end_dir: Vector2 = Vector2.ZERO) -> void:
 	if snap_waypoints.size() >= 2:
-		var res := PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level)
+		var res := PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir, end_dir)
 		if bool(res["valid"]):
 			_commit_new_stroke(res["points"], res["elevations"])
 		else:
@@ -257,6 +276,7 @@ func _commit_snap_chain() -> void:
 
 func _cancel_drawing() -> void:
 	draw_phase = DrawPhase.NONE
+	start_term_dir = Vector2.ZERO
 	raw_pts = PackedVector2Array()
 	raw_elevs = PackedFloat32Array()
 	snap_waypoints = PackedVector2Array()
@@ -279,29 +299,16 @@ func _commit_new_stroke(pts: PackedVector2Array, elevs: PackedFloat32Array) -> v
 	_sync_views()
 
 
-func _erase_stroke(stroke_id: int) -> void:
-	for i in range(strokes.size()):
-		var s: RoadStroke = strokes[i]
-		if s.id == stroke_id and not s.is_fixed:
-			_push_undo()
-			strokes.remove_at(i)
-			hover_erase_id = -1
-			_sync_views()
-			return
-
-
-func _find_erasable_stroke(pos: Vector2) -> int:
-	var best_id := -1
-	var best_dist := 18.0
-	for s_var in strokes:
-		var s: RoadStroke = s_var
-		if s.is_fixed:
-			continue
-		var d := s.distance_to_point(pos)
-		if d < best_dist:
-			best_dist = d
-			best_id = s.id
-	return best_id
+func _erase_span(span: Dictionary) -> void:
+	if not bool(span.get("found", false)):
+		return
+	_push_undo()
+	var res := PathRouter.erase_span_from_strokes(strokes, span, next_stroke_id)
+	strokes = res["strokes"]
+	next_stroke_id = int(res["next_id"])
+	hover_erase_id = -1
+	hover_erase_span = {}
+	_sync_views()
 
 
 func _init_fixed_strokes() -> void:
@@ -381,6 +388,12 @@ func _on_tool_selected(new_tool: String) -> void:
 	_cancel_drawing()
 	tool_mode = new_tool
 	hover_erase_id = -1
+	hover_erase_span = {}
+	_sync_views()
+
+
+func _on_flows_toggled(show_flows: bool) -> void:
+	show_all_flows = show_flows
 	_sync_views()
 
 
@@ -448,6 +461,9 @@ func _sync_views() -> void:
 	renderer.snap_waypoints = snap_waypoints
 	renderer.snap_target = snap_target
 	renderer.hover_erase_id = hover_erase_id
+	renderer.hover_erase_span = hover_erase_span
+	renderer.hovered_terminal_id = hovered_terminal_id
+	renderer.show_all_flows = show_all_flows
 	renderer.tool_mode = tool_mode
 	renderer.target_elevation = target_elevation
 	renderer.mouse_pos = mouse_pos
@@ -455,11 +471,13 @@ func _sync_views() -> void:
 	renderer.queue_redraw()
 
 	hud.set_tool_state(tool_mode, target_elevation, not undo_stack.is_empty(), not redo_stack.is_empty(), editing)
+	hud.set_flows_visible(show_all_flows)
 	hud.set_sim_state(sim, is_paused, sim_speed, _total_concrete())
 
 
 func _connect_hud() -> void:
 	hud.tool_selected.connect(_on_tool_selected)
+	hud.flows_toggled.connect(_on_flows_toggled)
 	hud.elevation_selected.connect(_on_elevation_selected)
 	hud.undo_pressed.connect(_on_undo)
 	hud.redo_pressed.connect(_on_redo)

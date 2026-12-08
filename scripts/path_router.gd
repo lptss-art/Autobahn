@@ -5,12 +5,18 @@ const RESAMPLE_STEP := 12.0
 const ROAD_MARGIN := 18.0
 const RAMP_LENGTH := 56.0
 const GRID_CELL := 22.0
+const MIN_TURN_RADIUS := 28.0
+const MIN_STROKE_LENGTH := 26.0
+const MIN_RAMP_SPAN := 38.0
+const MAX_SINGLE_STEP_ANGLE := deg_to_rad(52.0)
 
 
 static func build_freehand_stroke(
 	raw_pts: PackedVector2Array,
 	raw_elevs: PackedFloat32Array,
-	level: LevelData
+	level: LevelData,
+	start_term_dir: Vector2 = Vector2.ZERO,
+	end_term_dir: Vector2 = Vector2.ZERO
 ) -> Dictionary:
 	if raw_pts.size() < 2:
 		return {
@@ -18,6 +24,7 @@ static func build_freehand_stroke(
 			"elevations": PackedFloat32Array(),
 			"valid": false,
 			"reason": "Tracé trop court.",
+			"invalid_points": PackedVector2Array(),
 		}
 
 	var dedup_pts := PackedVector2Array()
@@ -29,12 +36,13 @@ static func build_freehand_stroke(
 			dedup_pts.append(p)
 			dedup_elevs.append(e)
 
-	if dedup_pts.size() < 2 or dedup_pts[0].distance_to(dedup_pts[-1]) < 6.0 and _polyline_length(dedup_pts) < 16.0:
+	if dedup_pts.size() < 2 or (dedup_pts[0].distance_to(dedup_pts[-1]) < 6.0 and _polyline_length(dedup_pts) < MIN_STROKE_LENGTH):
 		return {
 			"points": PackedVector2Array(),
 			"elevations": PackedFloat32Array(),
 			"valid": false,
 			"reason": "Tracé trop court.",
+			"invalid_points": PackedVector2Array(),
 		}
 
 	var raw_cum := _cumulative_lengths(dedup_pts)
@@ -49,6 +57,7 @@ static func build_freehand_stroke(
 			"elevations": PackedFloat32Array(),
 			"valid": false,
 			"reason": "Tracé trop court.",
+			"invalid_points": PackedVector2Array(),
 		}
 
 	# Map elevations from raw stroke along normalized arc length, then smooth ramps
@@ -63,19 +72,22 @@ static func build_freehand_stroke(
 
 	elevs = _smooth_elevation_ramps(res_cum, elevs)
 
-	var validation := _validate_polyline(resampled, elevs, level)
+	var validation := _validate_polyline(resampled, elevs, level, start_term_dir, end_term_dir)
 	return {
 		"points": resampled,
 		"elevations": elevs,
 		"valid": validation["valid"],
 		"reason": validation["reason"],
+		"invalid_points": validation["invalid_points"],
 	}
 
 
 static func build_snap_stroke(
 	waypoints: PackedVector2Array,
 	waypoint_elevs: PackedFloat32Array,
-	level: LevelData
+	level: LevelData,
+	start_term_dir: Vector2 = Vector2.ZERO,
+	end_term_dir: Vector2 = Vector2.ZERO
 ) -> Dictionary:
 	if waypoints.size() < 2:
 		return {
@@ -83,6 +95,7 @@ static func build_snap_stroke(
 			"elevations": PackedFloat32Array(),
 			"valid": false,
 			"reason": "Ajoute au moins 2 points.",
+			"invalid_points": PackedVector2Array(),
 		}
 
 	var ctrl_pts := PackedVector2Array()
@@ -132,6 +145,7 @@ static func build_snap_stroke(
 			"elevations": PackedFloat32Array(),
 			"valid": false,
 			"reason": "Points trop proches.",
+			"invalid_points": PackedVector2Array(),
 		}
 
 	# Generate centripetal Catmull-Rom spline with parameter tracking for elevations
@@ -164,7 +178,7 @@ static func build_snap_stroke(
 		final_elevs[k] = _sample_scalar_along_arc(cum_before, raw_spline_elevs, s)
 	final_elevs = _smooth_elevation_ramps(cum_after, final_elevs)
 
-	var validation := _validate_polyline(resampled, final_elevs, level)
+	var validation := _validate_polyline(resampled, final_elevs, level, start_term_dir, end_term_dir)
 	var valid: bool = bool(validation["valid"]) and not astar_failed
 	var reason: String = str(validation["reason"])
 	if astar_failed and reason.is_empty():
@@ -175,6 +189,7 @@ static func build_snap_stroke(
 		"elevations": final_elevs,
 		"valid": valid,
 		"reason": reason,
+		"invalid_points": validation["invalid_points"],
 	}
 
 
@@ -194,6 +209,7 @@ static func find_snap_target(
 		if s.is_fixed:
 			var snap_pt := s.points[-1] if s.terminal_type == "in" else s.points[0]
 			var idx := s.points.size() - 1 if s.terminal_type == "in" else 0
+			var term_dir := (s.points[-1] - s.points[0]).normalized() if s.points.size() >= 2 else Vector2.ZERO
 			var d := world_pos.distance_to(snap_pt)
 			if d <= radius and d < float(best_term["distance"]):
 				best_term = {
@@ -203,6 +219,7 @@ static func find_snap_target(
 					"point_idx": idx,
 					"elevation": 0.0,
 					"terminal_type": s.terminal_type,
+					"terminal_dir": term_dir,
 					"distance": d,
 				}
 		else:
@@ -217,6 +234,7 @@ static func find_snap_target(
 					"point_idx": int(info["index"]),
 					"elevation": elev,
 					"terminal_type": "",
+					"terminal_dir": Vector2.ZERO,
 					"distance": d,
 				}
 
@@ -231,24 +249,255 @@ static func find_snap_target(
 		"point_idx": -1,
 		"elevation": target_elev,
 		"terminal_type": "",
+		"terminal_dir": Vector2.ZERO,
 		"distance": INF,
 	}
+
+
+static func compute_stroke_junctions(target: RoadStroke, strokes: Array) -> Array[int]:
+	var junctions: Array[int] = [0]
+	var last_idx := target.points.size() - 1
+	if last_idx <= 0:
+		return junctions
+	junctions.append(last_idx)
+
+	for other_var in strokes:
+		var other: RoadStroke = other_var
+		if other.points.size() < 2:
+			continue
+
+		# 1. At-grade segment-segment intersections (including self-crossings)
+		for i in range(target.points.size() - 1):
+			var ea := 0.5 * (RoadGraph._get_elev(target, i) + RoadGraph._get_elev(target, i + 1))
+			for j in range(other.points.size() - 1):
+				if other.id == target.id and absi(i - j) < 6:
+					continue
+				var eb := 0.5 * (RoadGraph._get_elev(other, j) + RoadGraph._get_elev(other, j + 1))
+				if absf(ea - eb) >= RoadGraph.ELEV_TOLERANCE:
+					continue
+				var hit := RoadGraph._segment_intersect(
+					target.points[i], target.points[i + 1],
+					other.points[j], other.points[j + 1]
+				)
+				if bool(hit["hit"]):
+					var t := float(hit["t"])
+					var j_idx := i if t < 0.5 else i + 1
+					junctions.append(j_idx)
+
+		if other.id == target.id:
+			continue
+
+		# 2. Endpoints of other strokes connecting onto the interior of target
+		var check_ends := [0, other.points.size() - 1]
+		for end_pt_idx in check_ends:
+			var pt := other.points[end_pt_idx]
+			var elev := RoadGraph._get_elev(other, end_pt_idx)
+			var info := target.closest_point_info(pt)
+			var d := float(info["distance"])
+			var t_elev := float(info["elevation"])
+			var t_idx := int(info["index"])
+			if d <= RoadGraph.SNAP_CONNECT_RADIUS and absf(elev - t_elev) < RoadGraph.ELEV_TOLERANCE:
+				if t_idx > 1 and t_idx < last_idx - 1:
+					junctions.append(t_idx)
+
+	junctions.sort()
+	var merged: Array[int] = [0]
+	for idx in junctions:
+		if idx <= 0 or idx >= last_idx:
+			continue
+		if idx - merged[-1] > 2 and (last_idx - idx) > 2:
+			merged.append(idx)
+	if merged[-1] != last_idx:
+		merged.append(last_idx)
+	return merged
+
+
+static func find_erase_span(world_pos: Vector2, strokes: Array, hit_radius: float = 18.0) -> Dictionary:
+	var best_stroke: RoadStroke = null
+	var best_dist := hit_radius
+	var best_pt_idx := 0
+
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		if s.is_fixed or s.points.size() < 2:
+			continue
+		var info := s.closest_point_info(world_pos)
+		var d := float(info["distance"])
+		if d < best_dist:
+			best_dist = d
+			best_stroke = s
+			best_pt_idx = int(info["index"])
+
+	if best_stroke == null:
+		return {"found": false}
+
+	var junctions := compute_stroke_junctions(best_stroke, strokes)
+	var start_idx := 0
+	var end_idx := best_stroke.points.size() - 1
+	for k in range(junctions.size() - 1):
+		if best_pt_idx >= junctions[k] and best_pt_idx <= junctions[k + 1]:
+			start_idx = junctions[k]
+			end_idx = junctions[k + 1]
+			break
+
+	var slice_pts := PackedVector2Array()
+	var slice_elevs := PackedFloat32Array()
+	for i in range(start_idx, end_idx + 1):
+		slice_pts.append(best_stroke.points[i])
+		slice_elevs.append(best_stroke.elevations[i] if i < best_stroke.elevations.size() else 0.0)
+
+	return {
+		"found": true,
+		"stroke_id": best_stroke.id,
+		"start_idx": start_idx,
+		"end_idx": end_idx,
+		"points": slice_pts,
+		"elevations": slice_elevs,
+	}
+
+
+static func erase_span_from_strokes(strokes: Array, span: Dictionary, next_id: int) -> Dictionary:
+	if not bool(span.get("found", false)):
+		return {"strokes": strokes, "next_id": next_id}
+
+	var target_id := int(span["stroke_id"])
+	var start_idx := int(span["start_idx"])
+	var end_idx := int(span["end_idx"])
+	var out_strokes: Array = []
+	var cur_next_id := next_id
+
+	for s_var in strokes:
+		var s: RoadStroke = s_var
+		if s.id != target_id or s.is_fixed:
+			out_strokes.append(s)
+			continue
+
+		# Prefix [0 .. start_idx]
+		if start_idx >= 2:
+			var p_pts := PackedVector2Array()
+			var p_elevs := PackedFloat32Array()
+			for i in range(0, start_idx + 1):
+				p_pts.append(s.points[i])
+				p_elevs.append(s.elevations[i] if i < s.elevations.size() else 0.0)
+			if _polyline_length(p_pts) >= 18.0:
+				var pre := RoadStroke.new()
+				pre.id = cur_next_id
+				cur_next_id += 1
+				pre.points = p_pts
+				pre.elevations = p_elevs
+				pre.recompute_concrete()
+				out_strokes.append(pre)
+
+		# Suffix [end_idx .. last]
+		var last_idx := s.points.size() - 1
+		if last_idx - end_idx >= 2:
+			var s_pts := PackedVector2Array()
+			var s_elevs := PackedFloat32Array()
+			for i in range(end_idx, last_idx + 1):
+				s_pts.append(s.points[i])
+				s_elevs.append(s.elevations[i] if i < s.elevations.size() else 0.0)
+			if _polyline_length(s_pts) >= 18.0:
+				var suf := RoadStroke.new()
+				suf.id = cur_next_id
+				cur_next_id += 1
+				suf.points = s_pts
+				suf.elevations = s_elevs
+				suf.recompute_concrete()
+				out_strokes.append(suf)
+
+	return {"strokes": out_strokes, "next_id": cur_next_id}
 
 
 static func _validate_polyline(
 	pts: PackedVector2Array,
 	elevs: PackedFloat32Array,
-	level: LevelData
+	level: LevelData,
+	start_term_dir: Vector2 = Vector2.ZERO,
+	end_term_dir: Vector2 = Vector2.ZERO
 ) -> Dictionary:
+	var invalid_pts := PackedVector2Array()
+	var reason := ""
+
+	var total_len := _polyline_length(pts)
+	if total_len < MIN_STROKE_LENGTH:
+		return {
+			"valid": false,
+			"reason": "Tronçon trop court (min. 26 px).",
+			"invalid_points": invalid_pts,
+		}
+
+	# 1. Steep elevation ramp check
+	if elevs.size() >= 2 and absf(elevs[-1] - elevs[0]) >= 0.85 and total_len < MIN_RAMP_SPAN:
+		@warning_ignore("integer_division")
+		invalid_pts.append(pts[pts.size() / 2])
+		return {
+			"valid": false,
+			"reason": "Rampe de pont trop raide ! Allonge le tracé.",
+			"invalid_points": invalid_pts,
+		}
+
+	# 2. Terminal tangent alignment check
+	if start_term_dir.length_squared() > 0.5 and pts.size() >= 2:
+		var look_i := mini(2, pts.size() - 1)
+		var out_dir := (pts[look_i] - pts[0]).normalized()
+		if out_dir.dot(start_term_dir) < -0.15:
+			invalid_pts.append(pts[0])
+			reason = "Angle trop brusque en sortie d'entrée !"
+
+	if end_term_dir.length_squared() > 0.5 and pts.size() >= 2:
+		var look_j := maxi(0, pts.size() - 3)
+		var in_dir := (pts[-1] - pts[look_j]).normalized()
+		if in_dir.dot(end_term_dir) < -0.15:
+			invalid_pts.append(pts[-1])
+			if reason.is_empty():
+				reason = "Angle trop brusque à l'arrivée sur la sortie !"
+
+	# 3. Obstacle / river collision check
 	for i in range(pts.size()):
 		var p := pts[i]
 		var e := elevs[i] if i < elevs.size() else 0.0
 		if level.is_point_blocked(p, e, 10.0):
-			return {
-				"valid": false,
-				"reason": level.get_block_reason(p, e, 10.0),
-			}
-	return {"valid": true, "reason": ""}
+			invalid_pts.append(p)
+			if reason.is_empty():
+				reason = level.get_block_reason(p, e, 10.0)
+
+	# 4. Minimum turning radius & sharp bend check
+	for i in range(1, pts.size() - 1):
+		var v1 := pts[i] - pts[i - 1]
+		var v2 := pts[i + 1] - pts[i]
+		var a := v1.length()
+		var b := v2.length()
+		if a < 1.0 or b < 1.0:
+			continue
+		var theta := absf(v1.angle_to(v2))
+		var c := pts[i - 1].distance_to(pts[i + 1])
+		var area := 0.5 * absf(v1.cross(v2))
+		var r := (a * b * c) / (4.0 * area) if area > 0.001 else INF
+		var bad := (theta > MAX_SINGLE_STEP_ANGLE) or (theta > 0.14 and r < MIN_TURN_RADIUS)
+
+		if not bad and i >= 2 and i <= pts.size() - 3:
+			var w1 := pts[i] - pts[i - 2]
+			var w2 := pts[i + 2] - pts[i]
+			var wa := w1.length()
+			var wb := w2.length()
+			if wa > 2.0 and wb > 2.0:
+				var wtheta := absf(w1.angle_to(w2))
+				var wc := pts[i - 2].distance_to(pts[i + 2])
+				var warea := 0.5 * absf(w1.cross(w2))
+				var wr := (wa * wb * wc) / (4.0 * warea) if warea > 0.001 else INF
+				if wtheta > deg_to_rad(88.0) or (wtheta > 0.20 and wr < MIN_TURN_RADIUS):
+					bad = true
+
+		if bad:
+			invalid_pts.append(pts[i])
+			if reason.is_empty():
+				reason = "Virage trop serré ! Élargis la courbe."
+
+	return {
+		"valid": reason.is_empty(),
+		"reason": reason,
+		"invalid_points": invalid_pts,
+	}
 
 
 static func _ramp_segment_elevation(ea: float, eb: float, dist_along: float, total_len: float) -> float:
@@ -351,6 +600,7 @@ static func _find_astar_detour(
 		closed[current] = 1
 
 		var cx := current % cols
+		@warning_ignore("integer_division")
 		var cy := current / cols
 
 		for d_vec in dirs:
@@ -388,6 +638,7 @@ static func _find_astar_detour(
 			rev.append(start)
 		else:
 			var rx := cur % cols
+			@warning_ignore("integer_division")
 			var ry := cur / cols
 			rev.append(_cell_to_world(rx, ry, rect))
 		cur = came_from[cur]

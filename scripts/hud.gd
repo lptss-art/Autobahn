@@ -9,6 +9,7 @@ signal clear_pressed()
 signal play_toggle_pressed()
 signal pause_toggle_pressed()
 signal speed_selected(speed_mult: float)
+signal flows_toggled(show_flows: bool)
 signal restart_sim_pressed()
 signal back_to_edit_pressed()
 
@@ -24,6 +25,7 @@ var _btn_elev0: Button
 var _btn_elev1: Button
 var _btn_elev2: Button
 var _btn_erase: Button
+var _btn_flows: Button
 var _btn_undo: Button
 var _btn_redo: Button
 var _btn_clear: Button
@@ -150,6 +152,10 @@ func _build_ui() -> void:
 	_btn_erase.pressed.connect(func(): tool_selected.emit("erase"))
 	bot_box.add_child(_btn_erase)
 
+	_btn_flows = _make_btn("Flux (F)", true, Color("#0284C7"))
+	_btn_flows.pressed.connect(func(): flows_toggled.emit(_btn_flows.button_pressed))
+	bot_box.add_child(_btn_flows)
+
 	bot_box.add_child(VSeparator.new())
 
 	_btn_undo = _make_btn("Annuler", false)
@@ -250,12 +256,18 @@ func set_tool_state(tool_name: String, elev: int, can_undo: bool, can_redo: bool
 
 	_btn_draw.disabled = not editing
 	_btn_erase.disabled = not editing
+	_btn_flows.disabled = not editing
 	_btn_elev0.disabled = not editing
 	_btn_elev1.disabled = not editing
 	_btn_elev2.disabled = not editing
 	_btn_undo.disabled = (not editing) or (not can_undo)
 	_btn_redo.disabled = (not editing) or (not can_redo)
 	_btn_clear.disabled = not editing
+
+
+func set_flows_visible(show_flows: bool) -> void:
+	if is_instance_valid(_btn_flows):
+		_btn_flows.set_pressed_no_signal(show_flows)
 
 
 func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete_tons: float) -> void:

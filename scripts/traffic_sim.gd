@@ -59,14 +59,36 @@ func start(p_level: LevelData, p_graph: RoadGraph, p_concrete_tons: float) -> vo
 		if str(term["type"]) != "in":
 			continue
 		var tid := str(term["id"])
-		var dest_colors := level.get_other_color_ids(str(term["color_id"]))
+		var raw_flows: Dictionary = term.get("flows", {})
+		var flows: Dictionary = {}
+		if raw_flows.is_empty():
+			var others := level.get_other_color_ids(str(term["color_id"]))
+			var w := 1.0 / float(maxi(1, others.size()))
+			for c in others:
+				flows[c] = w
+		else:
+			var sum_w := 0.0
+			for k in raw_flows.keys():
+				var w := float(raw_flows[k])
+				if w > 0.0:
+					flows[str(k)] = w
+					sum_w += w
+			if sum_w > 0.0:
+				for k in flows.keys():
+					flows[k] = float(flows[k]) / sum_w
+
+		var counts: Dictionary = {}
+		for k in flows.keys():
+			counts[k] = 0
+
 		_spawners.append({
 			"terminal_id": tid,
 			"node_id": int(graph.in_nodes.get(tid, -1)),
 			"timer": float(term.get("spawn_offset", 0.2)),
 			"interval": float(term.get("spawn_interval", 1.5)),
-			"dest_colors": dest_colors,
-			"dest_idx": 0,
+			"flows": flows,
+			"spawned_counts": counts,
+			"total_spawned": 0,
 			"blocked_time": 0.0,
 		})
 
@@ -82,9 +104,9 @@ func step(dt: float) -> void:
 		sp["timer"] = float(sp["timer"]) - dt
 		if float(sp["timer"]) <= 0.0:
 			var nid := int(sp["node_id"])
-			var dests: Array = sp["dest_colors"]
-			var idx := int(sp["dest_idx"]) % maxi(1, dests.size())
-			var target_color := str(dests[idx])
+			var target_color := _pick_next_flow_color(sp)
+			if target_color.is_empty():
+				continue
 
 			if nid < 0:
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
@@ -97,7 +119,7 @@ func step(dt: float) -> void:
 			if path.is_empty():
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
 				if float(sp["blocked_time"]) >= UNROUTED_LIMIT:
-					_trigger_jam("Une entrée n'a pas de chemin vers toutes les sorties !", graph.nodes[nid]["pos"])
+					_trigger_jam("Une entrée n'a pas de chemin vers ses sorties demandées !", graph.nodes[nid]["pos"])
 					return
 				continue
 
@@ -111,7 +133,9 @@ func step(dt: float) -> void:
 
 			sp["blocked_time"] = 0.0
 			sp["timer"] = float(sp["interval"])
-			sp["dest_idx"] = (idx + 1) % dests.size()
+			sp["total_spawned"] = int(sp["total_spawned"]) + 1
+			var counts: Dictionary = sp["spawned_counts"]
+			counts[target_color] = int(counts.get(target_color, 0)) + 1
 			_spawn_car(target_color, path)
 
 	# 2. Update each car
@@ -200,6 +224,24 @@ func get_star_rating() -> int:
 	if efficiency_score >= 12.0:
 		return 2
 	return 1
+
+
+func _pick_next_flow_color(sp: Dictionary) -> String:
+	var flows: Dictionary = sp["flows"]
+	if flows.is_empty():
+		return ""
+	var counts: Dictionary = sp["spawned_counts"]
+	var next_total := float(int(sp["total_spawned"]) + 1)
+	var best_color := ""
+	var best_deficit := -INF
+	for k in flows.keys():
+		var cid := str(k)
+		var w := float(flows[k])
+		var deficit := w * next_total - float(counts.get(cid, 0))
+		if deficit > best_deficit:
+			best_deficit = deficit
+			best_color = cid
+	return best_color
 
 
 func _trigger_jam(reason: String, _pos: Vector2) -> void:

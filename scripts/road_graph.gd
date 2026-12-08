@@ -208,7 +208,16 @@ func get_missing_connections(level: LevelData) -> Array[String]:
 			missing.append(tid)
 			continue
 		var start_nid := int(in_nodes[tid])
-		for target_color in level.get_other_color_ids(src_color):
+		var flows: Dictionary = term.get("flows", {})
+		var required_colors: Array[String] = []
+		if flows.is_empty():
+			required_colors = level.get_other_color_ids(src_color)
+		else:
+			for c_key in flows.keys():
+				if float(flows[c_key]) > 0.0:
+					required_colors.append(str(c_key))
+
+		for target_color in required_colors:
 			if not dist_to_goal.has(target_color):
 				missing.append("%s->%s" % [tid, target_color])
 				continue
