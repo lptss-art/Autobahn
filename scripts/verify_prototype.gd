@@ -613,7 +613,7 @@ func _run_all() -> bool:
 	if not _assert(sag_sim.state == TrafficSim.State.RUNNING, "Brief wait / lone slow car must NOT falsely trigger JAMMED (got state=%d)" % sag_sim.state):
 		return false
 
-	# 14b. Two cars deadlocked with zero progress for >= 9.0s MUST trigger JAMMED
+	# 14b. Two cars deadlocked with zero progress for >= 9.5s MUST trigger JAMMED
 	var grid_sim := TrafficSim.new()
 	grid_sim.level = sag_lvl
 	grid_sim.graph = sag_graph
@@ -622,19 +622,19 @@ func _run_all() -> bool:
 		"id": 201, "color_id": "green", "color": Color.GREEN,
 		"path_edges": test_car_edges, "path_idx": 0, "edge_dist": 0.0,
 		"pos": Vector2(612.0, 56.0), "angle": PI * 0.5, "elevation": 0.0,
-		"speed": 0.0, "braking": false, "wait_time": 8.6, "stuck_time": 8.6,
-		"last_progress_pos": Vector2(612.0, 56.0), "jammed": false, "alive_time": 9.0,
+		"speed": 0.0, "braking": false, "wait_time": 9.6, "stuck_time": 9.6,
+		"last_progress_pos": Vector2(612.0, 56.0), "jammed": false, "alive_time": 10.0,
 	}
 	var dcar2 := {
 		"id": 202, "color_id": "green", "color": Color.GREEN,
 		"path_edges": test_car_edges, "path_idx": 1, "edge_dist": 0.0,
 		"pos": Vector2(612.0, 94.0), "angle": PI * 0.5, "elevation": 0.0,
-		"speed": 0.0, "braking": false, "wait_time": 8.6, "stuck_time": 8.6,
-		"last_progress_pos": Vector2(612.0, 94.0), "jammed": false, "alive_time": 9.0,
+		"speed": 0.0, "braking": false, "wait_time": 9.6, "stuck_time": 9.6,
+		"last_progress_pos": Vector2(612.0, 94.0), "jammed": false, "alive_time": 10.0,
 	}
 	grid_sim.cars = [dcar1, dcar2]
 	grid_sim.step(0.05)
-	if not _assert(grid_sim.state == TrafficSim.State.JAMMED, "2 deadlocked cars >= 8.5s MUST trigger JAMMED"):
+	if not _assert(grid_sim.state == TrafficSim.State.JAMMED, "2 deadlocked cars >= 9.5s MUST trigger JAMMED"):
 		return false
 
 	# 14c. 20 Interconnected World Maps integrity
@@ -709,6 +709,68 @@ func _run_all() -> bool:
 	if not _assert(new_rec_high and sm2.get_total_score() == 820, "SaveManager should update best score when beaten"):
 		return false
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_save_path))
+
+	# Test 15: Zero-length snap edge direction, zipper-merge fairness, & unconnected diagnostics
+	# 15a. West-going stroke snapping cleanly onto another West-going stroke vertex must inherit (-1, 0) dir
+	var west_host := RoadStroke.new()
+	west_host.id = 950
+	west_host.points = PackedVector2Array([Vector2(600.0, 300.0), Vector2(500.0, 300.0), Vector2(400.0, 300.0)])
+	west_host.elevations = PackedFloat32Array([0.0, 0.0, 0.0])
+	var west_join := RoadStroke.new()
+	west_join.id = 951
+	west_join.points = PackedVector2Array([Vector2(500.0, 300.0), Vector2(460.0, 360.0)])
+	west_join.elevations = PackedFloat32Array([0.0, 0.0])
+	var snap_dir_graph := RoadGraph.new()
+	snap_dir_graph.build([west_host, west_join])
+	var found_snap_dir := false
+	for eid in range(snap_dir_graph.edges.size()):
+		var e: Dictionary = snap_dir_graph.edges[eid]
+		if int(e["stroke_id"]) == 951:
+			var f_pos: Vector2 = snap_dir_graph.nodes[int(e["from"])]["pos"]
+			var t_pos: Vector2 = snap_dir_graph.nodes[int(e["to"])]["pos"]
+			if f_pos.distance_squared_to(t_pos) <= 0.001:
+				found_snap_dir = true
+				if not _assert(Vector2(e["dir"]).x < -0.2, "Zero-length start snap edge must inherit host/outgoing direction, not default RIGHT, got %s" % str(e["dir"])):
+					return false
+	if not _assert(found_snap_dir, "Test 15a should locate zero-length snap link"):
+		return false
+
+	# 15b. Zipper-merge fairness: side-branch car waiting 2.5s must not yield to non-waiting car outside core
+	var zm_cz_id := 0
+	var zm_sim := TrafficSim.new()
+	zm_sim.level = lvl
+	zm_sim.graph = iso_graph
+	var zm_cz: Dictionary = iso_graph.conflict_zones[zm_cz_id]
+	var czp: Vector2 = zm_cz["pos"]
+	var zm_waiting := {
+		"id": 301, "color_id": "red", "color": Color.RED,
+		"path_edges": [sol_edges[sol_idx]], "path_idx": 0, "edge_dist": 0.0,
+		"pos": czp + Vector2(-24.0, 0.0), "angle": 0.0, "elevation": 0.0,
+		"speed": 0.0, "braking": true, "wait_time": 2.5, "stuck_time": 2.5,
+		"last_progress_pos": czp + Vector2(-24.0, 0.0), "jammed": false, "alive_time": 3.0,
+	}
+	# Find edge index feeding merge node (400, 500) on merge stroke 802
+	var merge_edges: Array[int] = []
+	for eid in range(iso_graph.edges.size()):
+		if int(iso_graph.edges[eid]["stroke_id"]) == 802:
+			merge_edges.append(eid)
+	var zm_incoming := {
+		"id": 302, "color_id": "red", "color": Color.RED,
+		"path_edges": merge_edges, "path_idx": merge_edges.size() - 1, "edge_dist": 0.0,
+		"pos": czp + Vector2(-12.0, -14.0), "angle": PI * 0.25, "elevation": 0.0,
+		"speed": 120.0, "braking": false, "wait_time": 0.0, "stuck_time": 0.0,
+		"last_progress_pos": czp + Vector2(-12.0, -14.0), "jammed": false, "alive_time": 1.0,
+	}
+	zm_sim.cars = [zm_waiting, zm_incoming]
+	var waiting_yields := zm_sim._should_yield_at_zone(zm_waiting, zm_cz_id, czp, float(zm_cz["radius"]), float(zm_cz["elevation"]))
+	if not _assert(not waiting_yields, "Waiting side-branch car (stuck_time=2.5s) must get zipper priority over non-waiting car outside core"):
+		return false
+
+	# 15c. Unconnected network failure diagnostics
+	if not _assert(bad_sim.fail_kind == "unconnected", "Disconnected sim must report fail_kind == 'unconnected', got '%s'" % bad_sim.fail_kind):
+		return false
+	if not _assert(bad_sim.fail_missing_pairs.size() > 0 and bad_sim.fail_reason.contains("→"), "Disconnected sim must list explicit missing terminal pairs in fail_reason: %s" % bad_sim.fail_reason):
+		return false
 
 	return true
 

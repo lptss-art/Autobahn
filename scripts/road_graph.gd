@@ -207,6 +207,19 @@ func build(strokes: Array) -> void:
 				var cz_id := _create_conflict_zone(n["pos"], float(n["elevation"]), 20.0)
 				n["conflict_zone_id"] = cz_id
 
+	# Inherit real tangent direction for zero-length snap edges before curvature pass
+	for eid in range(edges.size()):
+		var ez: Dictionary = edges[eid]
+		var f_nid := int(ez["from"])
+		var t_nid := int(ez["to"])
+		if Vector2(nodes[f_nid]["pos"]).distance_squared_to(Vector2(nodes[t_nid]["pos"])) <= 0.0001:
+			var to_out: Array = nodes[t_nid]["out_edges"]
+			var from_in: Array = nodes[f_nid]["in_edges"]
+			if not to_out.is_empty():
+				ez["dir"] = edges[int(to_out[0])]["dir"]
+			elif not from_in.is_empty():
+				ez["dir"] = edges[int(from_in[0])]["dir"]
+
 	# Step E: Compute max_speed per edge from curvature
 	for eid in range(edges.size()):
 		var e: Dictionary = edges[eid]
@@ -458,6 +471,10 @@ func _add_edge(from_nid: int, to_nid: int, stroke_id: int) -> int:
 	var delta := p1 - p0
 	var length := delta.length()
 	var dir := delta / length if length > 0.001 else Vector2.RIGHT
+	if length <= 0.001:
+		var prev_in: Array = nodes[from_nid]["in_edges"]
+		if not prev_in.is_empty():
+			dir = edges[int(prev_in[-1])]["dir"]
 
 	var eid := edges.size()
 	edges.append({

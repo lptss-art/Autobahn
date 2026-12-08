@@ -32,6 +32,7 @@ var tool_mode: String = "draw"
 var target_elevation: int = 0
 var mouse_pos: Vector2 = Vector2.ZERO
 var is_editing: bool = true
+var missing_pairs: Array[Dictionary] = []
 
 
 func _draw() -> void:
@@ -56,6 +57,8 @@ func _draw() -> void:
 
 	if sim != null and not sim.cars.is_empty():
 		_draw_car_jam_bubbles()
+
+	_draw_diagnostic_overlays()
 
 
 func _draw_play_border() -> void:
@@ -612,6 +615,41 @@ func _draw_car_jam_bubbles() -> void:
 			draw_circle(bubble_pos, 9.0, Color("#EF4444"))
 			draw_arc(bubble_pos, 9.0, 0.0, TAU, 14, Color.WHITE, 1.8, true)
 			draw_string(ThemeDB.fallback_font, bubble_pos + Vector2(-2.2, 4.5), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+
+
+func _draw_diagnostic_overlays() -> void:
+	if sim == null or sim.state != TrafficSim.State.JAMMED:
+		return
+	var font := ThemeDB.fallback_font
+	if sim.fail_kind == "unconnected":
+		for pair in sim.fail_missing_pairs:
+			var from_pos: Vector2 = pair["from_pos"]
+			var to_pos: Vector2 = pair["to_pos"]
+			var to_col := level.get_color(str(pair["to_color"]))
+			var line_col := Color(to_col.r, to_col.g, to_col.b, 0.85)
+			draw_dashed_line(from_pos, to_pos, Color("#DC2626"), 3.5, 10.0)
+			draw_dashed_line(from_pos, to_pos, line_col, 2.0, 10.0)
+			var dir := (to_pos - from_pos).normalized()
+			if dir.length_squared() > 0.5:
+				var tip_pt := from_pos.lerp(to_pos, 0.85)
+				_draw_dir_arrow(tip_pt, dir, Color("#DC2626"), 7.5)
+			draw_arc(from_pos, 14.0, 0.0, TAU, 20, Color("#DC2626"), 3.0, true)
+			draw_arc(to_pos, 14.0, 0.0, TAU, 20, Color("#D97706"), 3.0, true)
+			var pill_pos := from_pos + Vector2(-34.0, -28.0)
+			var box := Rect2(pill_pos, Vector2(68.0, 20.0))
+			draw_rect(box, Color("#FEF2F2"), true)
+			draw_rect(box, Color("#DC2626"), false, 1.8)
+			draw_string(font, pill_pos + Vector2(6.0, 14.0), "Non relié", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#B91C1C"))
+	elif sim.fail_pos.length_squared() > 1.0:
+		var fp := sim.fail_pos
+		draw_circle(fp, 34.0, Color(0.94, 0.27, 0.27, 0.18))
+		draw_arc(fp, 34.0, 0.0, TAU, 28, Color("#DC2626"), 3.2, true)
+		draw_arc(fp, 44.0, 0.0, TAU, 28, Color(0.86, 0.15, 0.15, 0.55), 2.0, true)
+		var pill_pos := fp + Vector2(-46.0, -56.0)
+		var box := Rect2(pill_pos, Vector2(92.0, 22.0))
+		draw_rect(box, Color("#DC2626"), true)
+		draw_rect(box, Color.WHITE, false, 1.8)
+		draw_string(font, pill_pos + Vector2(8.0, 15.0), "BOUCHON ICI", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
 
 
 func _draw_rotated_box(center: Vector2, angle: float, size: Vector2, color: Color) -> void:

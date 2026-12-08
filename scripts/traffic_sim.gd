@@ -7,10 +7,10 @@ const CAR_MIN_GAP := 38.0
 const CAR_STOP_GAP := 30.0
 const CAR_ACCEL := 230.0
 const CAR_DECEL := 420.0
-const GRIDLOCK_CAR_TIME := 8.5
+const GRIDLOCK_CAR_TIME := 9.5
 const GRIDLOCK_MIN_CARS := 2
 const SINGLE_CAR_FREEZE_LIMIT := 14.0
-const SPAWN_JAM_LIMIT := 11.0
+const SPAWN_JAM_LIMIT := 12.0
 const PROGRESS_RESET_DIST := 14.0
 const UNROUTED_LIMIT := 4.5
 
@@ -27,6 +27,9 @@ var speed_samples: int = 0
 var avg_speed_kmh: float = 0.0
 var efficiency_score: float = 0.0
 var fail_reason: String = ""
+var fail_kind: String = "" # "unconnected", "gridlock", or "spawn_backup"
+var fail_pos: Vector2 = Vector2.ZERO
+var fail_missing_pairs: Array[Dictionary] = []
 var missing_connections: Array[String] = []
 
 var _spawners: Array[Dictionary] = []
@@ -44,6 +47,9 @@ func reset() -> void:
 	avg_speed_kmh = 0.0
 	efficiency_score = 0.0
 	fail_reason = ""
+	fail_kind = ""
+	fail_pos = Vector2.ZERO
+	fail_missing_pairs.clear()
 	missing_connections.clear()
 	_spawners.clear()
 
@@ -58,6 +64,7 @@ func start(p_level: LevelData, p_graph: RoadGraph, p_concrete_tons: float) -> vo
 	state = State.RUNNING
 
 	missing_connections = graph.get_missing_connections(level)
+	fail_missing_pairs = collect_missing_pairs(level, graph)
 
 	for term in level.terminals:
 		if str(term["type"]) != "in":
@@ -85,9 +92,13 @@ func start(p_level: LevelData, p_graph: RoadGraph, p_concrete_tons: float) -> vo
 		for k in flows.keys():
 			counts[k] = 0
 
+		var sp_nid := int(graph.in_nodes.get(tid, -1))
+		var sp_sid := int(graph.nodes[sp_nid]["stroke_id"]) if sp_nid >= 0 else -1
 		_spawners.append({
 			"terminal_id": tid,
-			"node_id": int(graph.in_nodes.get(tid, -1)),
+			"label": str(term.get("label", tid)),
+			"node_id": sp_nid,
+			"stroke_id": sp_sid,
 			"timer": float(term.get("spawn_offset", 0.2)),
 			"interval": float(term.get("spawn_interval", 1.5)),
 			"flows": flows,
@@ -115,7 +126,7 @@ func step(dt: float) -> void:
 			if nid < 0:
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
 				if float(sp["blocked_time"]) >= UNROUTED_LIMIT:
-					_trigger_jam("Une entrée n'est reliée à aucune route !", Vector2.ZERO)
+					_trigger_jam(_format_missing_reason(), Vector2.ZERO, "unconnected")
 					return
 				continue
 
@@ -123,15 +134,16 @@ func step(dt: float) -> void:
 			if path.is_empty():
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
 				if float(sp["blocked_time"]) >= UNROUTED_LIMIT:
-					_trigger_jam("Une entrée n'a pas de chemin vers ses sorties demandées !", graph.nodes[nid]["pos"])
+					_trigger_jam(_format_missing_reason(), graph.nodes[nid]["pos"], "unconnected")
 					return
 				continue
 
 			var spawn_pos: Vector2 = graph.nodes[nid]["pos"]
-			if _is_spawn_occupied(spawn_pos):
+			var sp_sid := int(sp.get("stroke_id", -1))
+			if _is_spawn_occupied(sp_sid, spawn_pos):
 				sp["blocked_time"] = float(sp["blocked_time"]) + dt
 				if float(sp["blocked_time"]) >= SPAWN_JAM_LIMIT:
-					_trigger_jam("Bouchon persistant à l'entrée du réseau !", spawn_pos)
+					_trigger_jam("Bouchon persistant à l'entrée %s !" % str(sp.get("label", "")), spawn_pos, "spawn_backup")
 					return
 				continue
 
@@ -143,7 +155,8 @@ func step(dt: float) -> void:
 			_spawn_car(target_color, path)
 		else:
 			var nid_idle := int(sp["node_id"])
-			if nid_idle >= 0 and not _is_spawn_occupied(graph.nodes[nid_idle]["pos"]):
+			var sid_idle := int(sp.get("stroke_id", -1))
+			if nid_idle >= 0 and not _is_spawn_occupied(sid_idle, graph.nodes[nid_idle]["pos"]):
 				sp["blocked_time"] = maxf(0.0, float(sp["blocked_time"]) - dt * 1.5)
 
 	# 2. Update each car
@@ -198,6 +211,7 @@ func step(dt: float) -> void:
 			car["last_progress_pos"] = car["pos"]
 			car["stuck_time"] = 0.0
 			car["wait_time"] = 0.0
+			car["jammed"] = false
 		elif cur_speed < 8.0:
 			var st := float(car.get("stuck_time", 0.0)) + dt
 			car["stuck_time"] = st
@@ -219,13 +233,15 @@ func step(dt: float) -> void:
 			max_stuck = st
 			jam_pos = Vector2(car["pos"])
 	if stalled_cars >= GRIDLOCK_MIN_CARS or max_stuck >= SINGLE_CAR_FREEZE_LIMIT:
-		_trigger_jam("Embouteillage ! Les voitures se bloquent.", jam_pos)
+		_trigger_jam("Embouteillage ! Les voitures se bloquent.", jam_pos, "gridlock")
 		return
 
 	# 3. Check simulation end
 	if sim_time >= level.sim_duration:
 		if not missing_connections.is_empty() or cars_delivered == 0:
-			_trigger_jam("Toutes les sorties ne sont pas reliées !", Vector2.ZERO)
+			var miss_pos := Vector2(fail_missing_pairs[0]["from_pos"]) if not fail_missing_pairs.is_empty() else Vector2.ZERO
+			var msg := _format_missing_reason() if not fail_missing_pairs.is_empty() else "Aucune voiture n'a atteint la sortie !"
+			_trigger_jam(msg, miss_pos, "unconnected")
 		else:
 			state = State.COMPLETED
 			var avg_px := speed_sum / maxf(float(speed_samples), 1.0)
@@ -273,14 +289,76 @@ func _pick_next_flow_color(sp: Dictionary) -> String:
 	return best_color
 
 
-func _trigger_jam(reason: String, _pos: Vector2) -> void:
+func _trigger_jam(reason: String, pos: Vector2, kind: String = "gridlock") -> void:
 	state = State.JAMMED
 	fail_reason = reason
+	fail_pos = pos
+	fail_kind = kind
 
 
-func _is_spawn_occupied(pos: Vector2) -> bool:
+static func collect_missing_pairs(p_level: LevelData, p_graph: RoadGraph) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if p_level == null or p_graph == null:
+		return out
+	for term in p_level.terminals:
+		if str(term["type"]) != "in":
+			continue
+		var tid := str(term["id"])
+		var from_label := str(term.get("label", tid))
+		var tpts: PackedVector2Array = term["points"]
+		var from_pos := tpts[-1] if tpts.size() >= 1 else Vector2.ZERO
+		var src_color := str(term["color_id"])
+
+		var flows: Dictionary = term.get("flows", {})
+		var required_colors: Array[String] = []
+		if flows.is_empty():
+			required_colors = p_level.get_other_color_ids(src_color)
+		else:
+			for c_key in flows.keys():
+				if float(flows[c_key]) > 0.0:
+					required_colors.append(str(c_key))
+
+		var start_nid := int(p_graph.in_nodes.get(tid, -1))
+		for target_color in required_colors:
+			var reachable := false
+			if start_nid >= 0 and p_graph.dist_to_goal.has(target_color):
+				var table: Dictionary = p_graph.dist_to_goal[target_color]
+				reachable = table.has(start_nid)
+			if not reachable:
+				var out_term := p_level.get_out_terminal_for_color(target_color)
+				var to_label := str(out_term.get("label", target_color))
+				var opts: PackedVector2Array = out_term.get("points", PackedVector2Array())
+				var to_pos := opts[0] if opts.size() >= 1 else from_pos
+				out.append({
+					"from_id": tid,
+					"from_label": from_label,
+					"to_color": target_color,
+					"to_label": to_label,
+					"from_pos": from_pos,
+					"to_pos": to_pos,
+				})
+	return out
+
+
+func _format_missing_reason() -> String:
+	if fail_missing_pairs.is_empty():
+		return "Une entrée n'a pas de chemin vers ses sorties demandées !"
+	var tags: Array[String] = []
+	for p in fail_missing_pairs:
+		tags.append("%s → %s" % [str(p["from_label"]), str(p["to_label"])])
+	return "Connexions manquantes : %s" % ", ".join(tags)
+
+
+func _is_spawn_occupied(sp_stroke_id: int, pos: Vector2) -> bool:
 	for car in cars:
-		if float(car["elevation"]) < RoadGraph.ELEV_TOLERANCE and Vector2(car["pos"]).distance_to(pos) < 38.0:
+		if float(car["elevation"]) >= RoadGraph.ELEV_TOLERANCE:
+			continue
+		if Vector2(car["pos"]).distance_to(pos) >= 36.0:
+			continue
+		var pidx := int(car["path_idx"])
+		var path: Array = car["path_edges"]
+		var cur_sid := int(graph.edges[int(path[pidx])]["stroke_id"]) if pidx < path.size() else -1
+		if sp_stroke_id < 0 or cur_sid == sp_stroke_id or pidx <= 2:
 			return true
 	return false
 
@@ -491,6 +569,7 @@ func _should_yield_at_zone(car: Dictionary, cz_id: int, cz_pos: Vector2, cz_rad:
 	var my_pos: Vector2 = car["pos"]
 	var my_dist := my_pos.distance_to(cz_pos)
 	var my_id := int(car["id"])
+	var my_wait := float(car.get("stuck_time", 0.0))
 
 	# Once committed inside the core of the conflict zone, keep moving to clear it
 	if my_dist < cz_rad * 0.75:
@@ -512,7 +591,16 @@ func _should_yield_at_zone(car: Dictionary, cz_id: int, cz_pos: Vector2, cz_rad:
 		var other_dir := Vector2.from_angle(float(other["angle"]))
 		if odist > cz_rad * 0.5 and (cz_pos - other_pos).dot(other_dir) <= 0.0:
 			continue
-		# Strict acyclic priority: closer to center wins; ties broken by lower car ID
+		# Protect physical box if the other vehicle is already inside the intersection core
+		if odist < cz_rad * 0.72:
+			return true
+		# Anti-starvation zipper-merge fairness: alternate priority if one lane has waited longer
+		var other_wait := float(other.get("stuck_time", 0.0))
+		if my_wait > other_wait + 0.8:
+			continue
+		if other_wait > my_wait + 0.8:
+			return true
+		# Strict acyclic fallback: closer to center wins; ties broken by lower car ID
 		if odist < my_dist - 2.0:
 			return true
 		if absf(odist - my_dist) <= 2.0 and other_id < my_id:

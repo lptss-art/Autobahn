@@ -299,7 +299,7 @@ func set_flows_visible(show_flows: bool) -> void:
 		_btn_flows.set_pressed_no_signal(show_flows)
 
 
-func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete_tons: float) -> void:
+func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete_tons: float, missing_summary: String = "") -> void:
 	_concrete_label.text = "Béton : %.0f t" % concrete_tons
 
 	var editing := (sim.state == TrafficSim.State.IDLE)
@@ -311,8 +311,15 @@ func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete
 	_btn_spd4.set_pressed_no_signal(is_equal_approx(speed_mult, 4.0))
 
 	if editing:
-		_status_label.text = "Glisser = libre | Clic = point | Backspace = reculer | Molette = pont"
-		_status_label.add_theme_color_override("font_color", Color("#0F766E"))
+		if not missing_summary.is_empty():
+			_status_label.text = "⚠ Non relié : %s" % missing_summary
+			_status_label.add_theme_color_override("font_color", Color("#B45309"))
+		elif concrete_tons > 0.1:
+			_status_label.text = "✓ Tous les flux reliés — Prêt à lancer"
+			_status_label.add_theme_color_override("font_color", Color("#15803D"))
+		else:
+			_status_label.text = "Glisser = libre | Clic = point | Molette = pont"
+			_status_label.add_theme_color_override("font_color", Color("#0F766E"))
 	elif sim.state == TrafficSim.State.RUNNING:
 		var dur := sim.level.sim_duration if sim.level != null else 22.0
 		_status_label.text = "Trafic : %.1f/%.0fs | %d voitures | %.0f km/h" % [
@@ -320,8 +327,12 @@ func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete
 		]
 		_status_label.add_theme_color_override("font_color", Color("#1D4ED8"))
 	elif sim.state == TrafficSim.State.JAMMED:
-		_status_label.text = "Bouchon ! (Jammed!)"
-		_status_label.add_theme_color_override("font_color", Color("#DC2626"))
+		if sim.fail_kind == "unconnected":
+			_status_label.text = "Connexions manquantes !"
+			_status_label.add_theme_color_override("font_color", Color("#D97706"))
+		else:
+			_status_label.text = "Bouchon ! (Jammed!)"
+			_status_label.add_theme_color_override("font_color", Color("#DC2626"))
 	elif sim.state == TrafficSim.State.COMPLETED:
 		_status_label.text = "Échangeur validé — Score %d" % sim.get_score_int()
 		_status_label.add_theme_color_override("font_color", Color("#15803D"))
@@ -338,9 +349,14 @@ func show_hint(msg: String) -> void:
 func show_result(sim: TrafficSim, concrete_tons: float, best_score: int = 0, is_new_record: bool = false) -> void:
 	_result_overlay.visible = true
 	if sim.state == TrafficSim.State.JAMMED:
-		_result_title.text = "Bouchon ! (Jammed!)"
-		_result_title.add_theme_color_override("font_color", Color("#DC2626"))
-		_result_subtitle.text = sim.fail_reason
+		if sim.fail_kind == "unconnected":
+			_result_title.text = "Connexions manquantes !"
+			_result_title.add_theme_color_override("font_color", Color("#D97706"))
+			_result_subtitle.text = sim.fail_reason + "\n(Voir les flèches pointillées sur la carte)"
+		else:
+			_result_title.text = "Bouchon ! (Jammed!)"
+			_result_title.add_theme_color_override("font_color", Color("#DC2626"))
+			_result_subtitle.text = sim.fail_reason + "\n(Zone indiquée en rouge sur la carte)"
 		_result_stats.text = "Voitures arrivées : %d\nBéton utilisé : %.0f t" % [sim.cars_delivered, concrete_tons]
 	else:
 		var stars := sim.get_star_rating()

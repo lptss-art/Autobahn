@@ -43,6 +43,8 @@ var hovered_terminal_id: String = ""
 var show_all_flows: bool = false
 var start_term_dir: Vector2 = Vector2.ZERO
 var mouse_pos: Vector2 = Vector2(640.0, 360.0)
+var _cached_missing_summary: String = ""
+var _cached_missing_pairs: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -102,6 +104,7 @@ func _open_map(idx: int) -> void:
 		hud.set_best_score(0, 0)
 
 	hud.set_title(level.level_name)
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -433,6 +436,7 @@ func _commit_new_stroke(pts: PackedVector2Array, elevs: PackedFloat32Array) -> v
 	strokes.append(s)
 	if save_manager != null and level != null:
 		save_manager.save_map_strokes(level.map_id, strokes)
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -445,6 +449,7 @@ func _erase_span(span: Dictionary) -> void:
 	next_stroke_id = int(res["next_id"])
 	hover_erase_id = -1
 	hover_erase_span = {}
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -492,6 +497,7 @@ func _on_undo() -> void:
 	redo_stack.append(_snapshot_player_strokes())
 	var prev: Array = undo_stack.pop_back()
 	_restore_player_strokes(prev)
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -502,6 +508,7 @@ func _on_redo() -> void:
 	undo_stack.append(_snapshot_player_strokes())
 	var next_snap: Array = redo_stack.pop_back()
 	_restore_player_strokes(next_snap)
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -518,6 +525,7 @@ func _on_clear() -> void:
 		return
 	_push_undo()
 	_restore_player_strokes([])
+	_refresh_network_diagnostics()
 	_sync_views()
 
 
@@ -596,6 +604,25 @@ func _total_concrete() -> float:
 	return total
 
 
+func _refresh_network_diagnostics() -> void:
+	if level == null:
+		_cached_missing_summary = ""
+		_cached_missing_pairs.clear()
+		return
+	graph.build(strokes)
+	_cached_missing_pairs = TrafficSim.collect_missing_pairs(level, graph)
+	if _cached_missing_pairs.is_empty():
+		_cached_missing_summary = ""
+		return
+	var tags: Array[String] = []
+	for p in _cached_missing_pairs:
+		tags.append("%s→%s" % [str(p["from_label"]), str(p["to_label"])])
+	if tags.size() > 4:
+		_cached_missing_summary = ", ".join(tags.slice(0, 4)) + "…"
+	else:
+		_cached_missing_summary = ", ".join(tags)
+
+
 func _sync_views() -> void:
 	var editing := (sim.state == TrafficSim.State.IDLE)
 	renderer.level = level
@@ -612,11 +639,12 @@ func _sync_views() -> void:
 	renderer.target_elevation = target_elevation
 	renderer.mouse_pos = mouse_pos
 	renderer.is_editing = editing
+	renderer.missing_pairs = _cached_missing_pairs
 	renderer.queue_redraw()
 
 	hud.set_tool_state(tool_mode, target_elevation, not undo_stack.is_empty(), not redo_stack.is_empty(), editing)
 	hud.set_flows_visible(show_all_flows)
-	hud.set_sim_state(sim, is_paused, sim_speed, _total_concrete())
+	hud.set_sim_state(sim, is_paused, sim_speed, _total_concrete(), _cached_missing_summary)
 
 
 func _connect_hud() -> void:
