@@ -297,4 +297,43 @@ func _run_all() -> bool:
 	if not _assert(bool(wide_curve["valid"]), "Smooth wide curve should be valid: " + str(wide_curve["reason"])):
 		return false
 
+	# Test 9: Bridge Ramp Geometry (compact ramps + pure ground exit)
+	var bridge_snap := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(1168.0, 328.0), Vector2(980.0, 328.0), Vector2(540.0, 330.0)]),
+		PackedFloat32Array([0.0, 1.0, 0.0]),
+		lvl
+	)
+	if not _assert(bool(bridge_snap["valid"]), "3-point river bridge should be valid: " + str(bridge_snap["reason"])):
+		return false
+	var bs_pts: PackedVector2Array = bridge_snap["points"]
+	var bs_elevs: PackedFloat32Array = bridge_snap["elevations"]
+	if not _assert(bs_elevs[0] <= 0.02 and bs_elevs[-1] <= 0.02, "Bridge snap start & end must be pure ground"):
+		return false
+	var ramp_count := 0
+	for k in range(bs_pts.size()):
+		var p := bs_pts[k]
+		var e := bs_elevs[k]
+		if lvl.is_point_in_water(p, 6.0):
+			if not _assert(e >= 0.95, "Bridge over water must be at full elevation >= 0.95, got %.2f" % e):
+				return false
+		if p.x < 740.0:
+			if not _assert(e <= 0.02, "Long ground exit (x < 740) after river bridge must be pure ground <= 0.02, got %.2f at x=%.1f" % [e, p.x]):
+				return false
+		if e > 0.08 and e < 0.92:
+			ramp_count += 1
+	if not _assert(ramp_count >= 2 and ramp_count <= 14, "Bridge should have compact ramp sections (2..14 pts), got %d" % ramp_count):
+		return false
+
+	var fh_ramp_pts := PackedVector2Array([
+		Vector2(200.0, 500.0), Vector2(260.0, 500.0), Vector2(320.0, 500.0),
+		Vector2(380.0, 500.0), Vector2(440.0, 500.0), Vector2(520.0, 500.0),
+	])
+	var fh_ramp_e := PackedFloat32Array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+	var fh_ramp_res := PathRouter.build_freehand_stroke(fh_ramp_pts, fh_ramp_e, lvl)
+	if not _assert(bool(fh_ramp_res["valid"]), "Freehand 1->0 ramp should be valid: " + str(fh_ramp_res["reason"])):
+		return false
+	var fhr_elevs: PackedFloat32Array = fh_ramp_res["elevations"]
+	if not _assert(fhr_elevs[0] >= 0.98 and fhr_elevs[-1] <= 0.02, "Freehand 1->0 should start at 1.0 and settle at 0.0"):
+		return false
+
 	return true

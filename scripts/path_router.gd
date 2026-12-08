@@ -3,7 +3,7 @@ extends RefCounted
 
 const RESAMPLE_STEP := 12.0
 const ROAD_MARGIN := 18.0
-const RAMP_LENGTH := 56.0
+const RAMP_LENGTH := 52.0
 const GRID_CELL := 22.0
 const MIN_TURN_RADIUS := 28.0
 const MIN_STROKE_LENGTH := 26.0
@@ -70,7 +70,7 @@ static func build_freehand_stroke(
 		var target_s := norm * raw_total
 		elevs[i] = _sample_scalar_along_arc(raw_cum, dedup_elevs, target_s)
 
-	elevs = _smooth_elevation_ramps(res_cum, elevs)
+	elevs = _apply_freehand_ramps(res_cum, elevs)
 
 	var validation := _validate_polyline(resampled, elevs, level, start_term_dir, end_term_dir)
 	return {
@@ -148,8 +148,8 @@ static func build_snap_stroke(
 			"invalid_points": PackedVector2Array(),
 		}
 
-	# Generate centripetal Catmull-Rom spline with parameter tracking for elevations
-	var spline_data := _catmull_rom_with_scalars(ctrl_pts, ctrl_elevs, RESAMPLE_STEP)
+	# Generate centripetal Catmull-Rom spline with water-aware compact ramp elevations
+	var spline_data := _catmull_rom_with_scalars(ctrl_pts, ctrl_elevs, RESAMPLE_STEP, level)
 	var raw_spline_pts: PackedVector2Array = spline_data["points"]
 	var raw_spline_elevs: PackedFloat32Array = spline_data["elevations"]
 
@@ -176,7 +176,6 @@ static func build_snap_stroke(
 	for k in range(resampled.size()):
 		var s := (cum_after[k] / total_after) * total_before
 		final_elevs[k] = _sample_scalar_along_arc(cum_before, raw_spline_elevs, s)
-	final_elevs = _smooth_elevation_ramps(cum_after, final_elevs)
 
 	var validation := _validate_polyline(resampled, final_elevs, level, start_term_dir, end_term_dir)
 	var valid: bool = bool(validation["valid"]) and not astar_failed
@@ -515,18 +514,117 @@ static func _ramp_segment_elevation(ea: float, eb: float, dist_along: float, tot
 		return lerpf(eb, ea, t)
 
 
-static func _smooth_elevation_ramps(cum: PackedFloat32Array, elevs: PackedFloat32Array) -> PackedFloat32Array:
-	if elevs.size() < 3:
+static func _build_water_aware_span_elevations(
+	span_pts: PackedVector2Array,
+	ea: float,
+	eb: float,
+	level: LevelData
+) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(span_pts.size())
+	if span_pts.is_empty():
+		return out
+	if absf(ea - eb) < 0.01 or span_pts.size() == 1:
+		out.fill(ea)
+		if out.size() > 1:
+			out[-1] = eb
+		return out
+
+	var cum := _cumulative_lengths(span_pts)
+	var total := maxf(cum[-1], 0.001)
+	var ramp := minf(RAMP_LENGTH, total * 0.45)
+
+	var water_start := -1.0
+	var water_end := -1.0
+	if level != null:
+		for k in range(span_pts.size()):
+			if level.is_point_in_water(span_pts[k], 12.0):
+				if water_start < 0.0:
+					water_start = cum[k]
+				water_end = cum[k]
+
+	var ramp_start := 0.0
+	var ramp_end := total
+	if eb > ea:
+		if water_start >= 0.0:
+			ramp_end = clampf(water_start - 4.0, ramp, total)
+			ramp_start = maxf(0.0, ramp_end - ramp)
+		else:
+			ramp_end = total
+			ramp_start = maxf(0.0, total - ramp)
+	else:
+		if water_end >= 0.0:
+			ramp_start = clampf(water_end + 4.0, 0.0, maxf(0.0, total - ramp))
+			ramp_end = minf(total, ramp_start + ramp)
+		else:
+			ramp_start = 0.0
+			ramp_end = minf(total, ramp)
+
+	var span := maxf(ramp_end - ramp_start, 0.001)
+	for k in range(span_pts.size()):
+		var s := cum[k]
+		if s <= ramp_start:
+			out[k] = ea
+		elif s >= ramp_end:
+			out[k] = eb
+		else:
+			var t := clampf((s - ramp_start) / span, 0.0, 1.0)
+			var u := t * t * (3.0 - 2.0 * t)
+			out[k] = lerpf(ea, eb, u)
+	out[0] = ea
+	out[-1] = eb
+	return out
+
+
+static func _apply_freehand_ramps(cum: PackedFloat32Array, elevs: PackedFloat32Array) -> PackedFloat32Array:
+	var n := elevs.size()
+	if n < 2:
 		return elevs.duplicate()
-	var out := elevs.duplicate()
-	# Local smoothing pass preserving exact start and end elevations
-	for _pass in range(2):
-		var next_arr := out.duplicate()
-		for i in range(1, out.size() - 1):
-			var span := maxf(cum[i + 1] - cum[i - 1], 1.0)
-			var w := clampf(RESAMPLE_STEP / span, 0.15, 0.35)
-			next_arr[i] = out[i] * (1.0 - w) + 0.5 * (out[i - 1] + out[i + 1]) * w
-		out = next_arr
+	var tiers := PackedFloat32Array()
+	tiers.resize(n)
+	for i in range(n):
+		tiers[i] = float(roundi(elevs[i]))
+
+	var total := maxf(cum[-1], 0.001)
+	var ramps: Array[Dictionary] = []
+	var prev_tier := tiers[0]
+	for i in range(1, n):
+		if absf(tiers[i] - prev_tier) >= 0.5:
+			var s_trans := cum[i]
+			var from_e := prev_tier
+			var to_e := tiers[i]
+			var r_start := s_trans
+			var r_end := s_trans
+			if to_e > from_e:
+				r_end = s_trans
+				r_start = maxf(0.0, s_trans - RAMP_LENGTH)
+			else:
+				r_start = s_trans
+				r_end = minf(total, s_trans + RAMP_LENGTH)
+			ramps.append({
+				"start": r_start,
+				"end": r_end,
+				"from": from_e,
+				"to": to_e,
+			})
+			prev_tier = to_e
+
+	if ramps.is_empty():
+		return tiers
+
+	var out := tiers.duplicate()
+	for r in ramps:
+		var r_start := float(r["start"])
+		var r_end := float(r["end"])
+		var from_e := float(r["from"])
+		var to_e := float(r["to"])
+		var span := maxf(r_end - r_start, 0.001)
+		for i in range(n):
+			var s := cum[i]
+			if s >= r_start and s <= r_end:
+				var t := clampf((s - r_start) / span, 0.0, 1.0)
+				var u := t * t * (3.0 - 2.0 * t)
+				out[i] = lerpf(from_e, to_e, u)
 	return out
 
 
@@ -678,22 +776,16 @@ static func _cell_to_world(c: int, r: int, rect: Rect2) -> Vector2:
 static func _catmull_rom_with_scalars(
 	pts: PackedVector2Array,
 	scalars: PackedFloat32Array,
-	step_px: float
+	step_px: float,
+	level: LevelData = null
 ) -> Dictionary:
 	if pts.size() < 2:
 		return {"points": pts.duplicate(), "elevations": scalars.duplicate()}
 	if pts.size() == 2:
-		var line_pts := _resample_polyline(pts, step_px)
-		var line_elevs := PackedFloat32Array()
-		line_elevs.resize(line_pts.size())
+		var line_pts := _resample_polyline(pts, step_px * 0.5)
 		var e0 := scalars[0] if scalars.size() > 0 else 0.0
 		var e1 := scalars[1] if scalars.size() > 1 else e0
-		var seg_len := line_pts[0].distance_to(line_pts[-1])
-		var accum := 0.0
-		for i in range(line_pts.size()):
-			if i > 0:
-				accum += line_pts[i - 1].distance_to(line_pts[i])
-			line_elevs[i] = _ramp_segment_elevation(e0, e1, accum, maxf(seg_len, 1.0))
+		var line_elevs := _build_water_aware_span_elevations(line_pts, e0, e1, level)
 		return {"points": line_pts, "elevations": line_elevs}
 
 	var out_pts := PackedVector2Array()
@@ -716,13 +808,17 @@ static func _catmull_rom_with_scalars(
 		var t2 := t1 + pow(maxf(p1.distance_to(p2), 1.0), 0.5)
 		var t3 := t2 + pow(maxf(p2.distance_to(p3), 1.0), 0.5)
 
-		var start_s := 0 if i == 0 else 1
-		for s in range(start_s, samples + 1):
+		var span_pts := PackedVector2Array()
+		for s in range(0, samples + 1):
 			var u := float(s) / float(samples)
 			var t := lerpf(t1, t2, u)
-			var pt := _eval_catmull_rom(p0, p1, p2, p3, t0, t1, t2, t3, t)
-			out_pts.append(pt)
-			out_elevs.append(_ramp_segment_elevation(e1, e2, u * seg_len, maxf(seg_len, 1.0)))
+			span_pts.append(_eval_catmull_rom(p0, p1, p2, p3, t0, t1, t2, t3, t))
+
+		var span_elevs := _build_water_aware_span_elevations(span_pts, e1, e2, level)
+		var start_s := 0 if i == 0 else 1
+		for s in range(start_s, span_pts.size()):
+			out_pts.append(span_pts[s])
+			out_elevs.append(span_elevs[s])
 
 	return {"points": out_pts, "elevations": out_elevs}
 
