@@ -374,4 +374,100 @@ func _run_all() -> bool:
 	if not _assert(recovered_pts.size() >= 4, "Freehand ending in hairpin should recover a valid prefix instead of discarding everything"):
 		return false
 
+	# Test 12: Zero cross-elevation & parallel-lane phantom car slowdowns
+	var g_sol := RoadStroke.new()
+	g_sol.id = 801
+	g_sol.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(200.0, 500.0), Vector2(600.0, 500.0)]), 12.0)
+	g_sol.elevations = PackedFloat32Array()
+	g_sol.elevations.resize(g_sol.points.size())
+	g_sol.elevations.fill(0.0)
+
+	var g_merge := RoadStroke.new()
+	g_merge.id = 802
+	g_merge.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(350.0, 440.0), Vector2(400.0, 500.0)]), 12.0)
+	g_merge.elevations = PackedFloat32Array()
+	g_merge.elevations.resize(g_merge.points.size())
+	g_merge.elevations.fill(0.0)
+
+	var b_pont1 := RoadStroke.new()
+	b_pont1.id = 803
+	b_pont1.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(200.0, 500.0), Vector2(600.0, 500.0)]), 12.0)
+	b_pont1.elevations = PackedFloat32Array()
+	b_pont1.elevations.resize(b_pont1.points.size())
+	b_pont1.elevations.fill(1.0)
+
+	var r_ramp := RoadStroke.new()
+	r_ramp.id = 804
+	r_ramp.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(400.0, 440.0), Vector2(400.0, 560.0)]), 12.0)
+	r_ramp.elevations = PackedFloat32Array()
+	r_ramp.elevations.resize(r_ramp.points.size())
+	r_ramp.elevations.fill(0.40)
+
+	var g_parallel := RoadStroke.new()
+	g_parallel.id = 805
+	g_parallel.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(200.0, 531.0), Vector2(600.0, 531.0)]), 12.0)
+	g_parallel.elevations = PackedFloat32Array()
+	g_parallel.elevations.resize(g_parallel.points.size())
+	g_parallel.elevations.fill(0.0)
+
+	var iso_graph := RoadGraph.new()
+	iso_graph.build([g_sol, g_merge, b_pont1, r_ramp, g_parallel])
+	if not _assert(iso_graph.conflict_zones.size() == 1, "Only ground merge should create a conflict zone (no 0.40 ramp or Pont 1 crossings), got %d" % iso_graph.conflict_zones.size()):
+		return false
+
+	# Collect path edges along g_sol, b_pont1, r_ramp, g_parallel
+	var sol_edges: Array[int] = []
+	var pont1_edges: Array[int] = []
+	var ramp_edges: Array[int] = []
+	var par_edges: Array[int] = []
+	for eid in range(iso_graph.edges.size()):
+		var e: Dictionary = iso_graph.edges[eid]
+		match int(e["stroke_id"]):
+			801:
+				sol_edges.append(eid)
+			803:
+				pont1_edges.append(eid)
+			804:
+				ramp_edges.append(eid)
+			805:
+				par_edges.append(eid)
+
+	var iso_sim := TrafficSim.new()
+	iso_sim.level = lvl
+	iso_sim.graph = iso_graph
+	var sol_idx := mini(14, sol_edges.size() - 1) # ~x=376, approaching cz at (400,500)
+	var pont1_idx := mini(16, pont1_edges.size() - 1) # ~x=392, directly above
+	var ramp_idx := mini(5, ramp_edges.size() - 1) # ~y=500, directly above at elev 0.40
+	var par_idx := mini(16, par_edges.size() - 1) # ~x=392, 20px south on separate lane
+
+	var sol_car := {
+		"id": 1, "color_id": "red", "color": Color.RED,
+		"path_edges": sol_edges, "path_idx": sol_idx, "edge_dist": 4.0,
+		"pos": Vector2(376.0, 500.0), "angle": 0.0, "elevation": 0.0,
+		"speed": 200.0, "braking": false, "wait_time": 0.0, "jammed": false, "alive_time": 1.0,
+	}
+	var pont1_car := {
+		"id": 2, "color_id": "blue", "color": Color.BLUE,
+		"path_edges": pont1_edges, "path_idx": pont1_idx, "edge_dist": 0.0,
+		"pos": Vector2(392.0, 500.0), "angle": 0.0, "elevation": 1.0,
+		"speed": 0.0, "braking": true, "wait_time": 3.0, "jammed": false, "alive_time": 1.0,
+	}
+	var ramp_car := {
+		"id": 3, "color_id": "green", "color": Color.GREEN,
+		"path_edges": ramp_edges, "path_idx": ramp_idx, "edge_dist": 0.0,
+		"pos": Vector2(400.0, 500.0), "angle": PI * 0.5, "elevation": 0.40,
+		"speed": 0.0, "braking": true, "wait_time": 3.0, "jammed": false, "alive_time": 1.0,
+	}
+	var par_car := {
+		"id": 4, "color_id": "orange", "color": Color.ORANGE,
+		"path_edges": par_edges, "path_idx": par_idx, "edge_dist": 0.0,
+		"pos": Vector2(392.0, 531.0), "angle": 0.0, "elevation": 0.0,
+		"speed": 0.0, "braking": true, "wait_time": 3.0, "jammed": false, "alive_time": 1.0,
+	}
+	iso_sim.cars = [sol_car, pont1_car, ramp_car, par_car]
+	var expected_spd := float(iso_graph.edges[sol_edges[sol_idx]]["max_speed"])
+	var actual_spd := iso_sim._compute_target_speed(sol_car)
+	if not _assert(is_equal_approx(actual_spd, expected_spd), "Sol car must NOT slow down for Pont 1, 0.40 ramp, or parallel lane (expected %.1f, got %.1f)" % [expected_spd, actual_spd]):
+		return false
+
 	return true

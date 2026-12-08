@@ -251,7 +251,7 @@ func _trigger_jam(reason: String, _pos: Vector2) -> void:
 
 func _is_spawn_occupied(pos: Vector2) -> bool:
 	for car in cars:
-		if float(car["elevation"]) < 0.5 and Vector2(car["pos"]).distance_to(pos) < 33.0:
+		if float(car["elevation"]) < RoadGraph.ELEV_TOLERANCE and Vector2(car["pos"]).distance_to(pos) < 33.0:
 			return true
 	return false
 
@@ -314,24 +314,25 @@ func _compute_target_speed(car: Dictionary) -> float:
 	var car_elev := float(car["elevation"])
 	var car_dir := Vector2.from_angle(float(car["angle"]))
 
-	# Car-following along path & local forward cone (for merging)
+	# Car-following along path & local forward cone (strictly path/node-aware)
 	var min_gap := INF
 	for other in cars:
 		if int(other["id"]) == int(car["id"]):
-			continue
-		if absf(float(other["elevation"]) - car_elev) >= RoadGraph.ELEV_TOLERANCE:
 			continue
 
 		var path_gap := _path_distance_ahead(car, other)
 		if path_gap >= 0.0 and path_gap < min_gap:
 			min_gap = path_gap
 
+		if absf(float(other["elevation"]) - car_elev) >= RoadGraph.ELEV_TOLERANCE:
+			continue
+
 		var delta: Vector2 = Vector2(other["pos"]) - car_pos
 		var d := delta.length()
 		if d < 27.0 and d > 0.1:
 			var other_dir := Vector2.from_angle(float(other["angle"]))
 			var forward := car_dir.dot(delta / d)
-			if forward > 0.78 and car_dir.dot(other_dir) > 0.25:
+			if forward > 0.78 and car_dir.dot(other_dir) > 0.25 and _cars_share_local_node(car, other):
 				min_gap = minf(min_gap, d)
 
 	if min_gap < CAR_MIN_GAP:
@@ -343,13 +344,14 @@ func _compute_target_speed(car: Dictionary) -> float:
 	# Conflict zone yielding (intersections & merges)
 	var cz_info := _next_conflict_zone_ahead(car)
 	if not cz_info.is_empty():
+		var cz_id := int(cz_info["cz_id"])
 		var dist_to_cz := float(cz_info["dist"])
-		var cz: Dictionary = graph.conflict_zones[int(cz_info["cz_id"])]
+		var cz: Dictionary = graph.conflict_zones[cz_id]
 		var cz_pos: Vector2 = cz["pos"]
 		var cz_rad := float(cz["radius"])
 		var to_cz := cz_pos - car_pos
 		if to_cz.dot(car_dir) > 0.0 and dist_to_cz > cz_rad * 0.6 and dist_to_cz <= cz_rad + 24.0:
-			if _should_yield_at_zone(car, cz_pos, cz_rad, float(cz["elevation"])):
+			if _should_yield_at_zone(car, cz_id, cz_pos, cz_rad, float(cz["elevation"])):
 				if dist_to_cz <= cz_rad + 12.0:
 					return 0.0
 				max_spd = minf(max_spd, 45.0)
@@ -397,7 +399,40 @@ func _next_conflict_zone_ahead(car: Dictionary) -> Dictionary:
 	return {}
 
 
-func _should_yield_at_zone(car: Dictionary, cz_pos: Vector2, cz_rad: float, cz_elev: float) -> bool:
+func _car_uses_conflict_zone(car: Dictionary, cz_id: int) -> bool:
+	var path: Array = car["path_edges"]
+	var pidx := int(car["path_idx"])
+	var start_i := maxi(0, pidx - 2)
+	var end_i := mini(path.size() - 1, pidx + 5)
+	for i in range(start_i, end_i + 1):
+		var edge: Dictionary = graph.edges[int(path[i])]
+		if int(graph.nodes[int(edge["from"])]["conflict_zone_id"]) == cz_id:
+			return true
+		if int(graph.nodes[int(edge["to"])]["conflict_zone_id"]) == cz_id:
+			return true
+	return false
+
+
+func _cars_share_local_node(car_a: Dictionary, car_b: Dictionary) -> bool:
+	var path_a: Array = car_a["path_edges"]
+	var idx_a := int(car_a["path_idx"])
+	var path_b: Array = car_b["path_edges"]
+	var idx_b := int(car_b["path_idx"])
+
+	var nodes_a: Array[int] = []
+	for i in range(idx_a, mini(path_a.size(), idx_a + 4)):
+		var ea: Dictionary = graph.edges[int(path_a[i])]
+		nodes_a.append(int(ea["from"]))
+		nodes_a.append(int(ea["to"]))
+
+	for j in range(maxi(0, idx_b - 1), mini(path_b.size(), idx_b + 4)):
+		var eb: Dictionary = graph.edges[int(path_b[j])]
+		if nodes_a.has(int(eb["from"])) or nodes_a.has(int(eb["to"])):
+			return true
+	return false
+
+
+func _should_yield_at_zone(car: Dictionary, cz_id: int, cz_pos: Vector2, cz_rad: float, cz_elev: float) -> bool:
 	var my_pos: Vector2 = car["pos"]
 	var my_dist := my_pos.distance_to(cz_pos)
 	var my_id := int(car["id"])
@@ -411,6 +446,8 @@ func _should_yield_at_zone(car: Dictionary, cz_pos: Vector2, cz_rad: float, cz_e
 		if other_id == my_id:
 			continue
 		if absf(float(other["elevation"]) - cz_elev) >= RoadGraph.ELEV_TOLERANCE:
+			continue
+		if not _car_uses_conflict_zone(other, cz_id):
 			continue
 		var other_pos: Vector2 = other["pos"]
 		var odist := other_pos.distance_to(cz_pos)

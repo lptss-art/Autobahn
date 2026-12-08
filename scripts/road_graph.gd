@@ -2,7 +2,7 @@ class_name RoadGraph
 extends RefCounted
 
 const SNAP_CONNECT_RADIUS := 30.0
-const ELEV_TOLERANCE := 0.45
+const ELEV_TOLERANCE := 0.28
 const BASE_STRAIGHT_SPEED := 215.0
 const MIN_CURVE_SPEED := 115.0
 
