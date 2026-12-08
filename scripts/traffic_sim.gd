@@ -3,8 +3,8 @@ extends RefCounted
 
 enum State { IDLE, RUNNING, JAMMED, COMPLETED }
 
-const CAR_MIN_GAP := 32.0
-const CAR_STOP_GAP := 24.0
+const CAR_MIN_GAP := 38.0
+const CAR_STOP_GAP := 30.0
 const CAR_ACCEL := 230.0
 const CAR_DECEL := 420.0
 const JAM_WAIT_LIMIT := 5.5
@@ -251,7 +251,7 @@ func _trigger_jam(reason: String, _pos: Vector2) -> void:
 
 func _is_spawn_occupied(pos: Vector2) -> bool:
 	for car in cars:
-		if float(car["elevation"]) < RoadGraph.ELEV_TOLERANCE and Vector2(car["pos"]).distance_to(pos) < 33.0:
+		if float(car["elevation"]) < RoadGraph.ELEV_TOLERANCE and Vector2(car["pos"]).distance_to(pos) < 38.0:
 			return true
 	return false
 
@@ -329,7 +329,7 @@ func _compute_target_speed(car: Dictionary) -> float:
 
 		var delta: Vector2 = Vector2(other["pos"]) - car_pos
 		var d := delta.length()
-		if d < 27.0 and d > 0.1:
+		if d < 34.0 and d > 0.1:
 			var other_dir := Vector2.from_angle(float(other["angle"]))
 			var forward := car_dir.dot(delta / d)
 			if forward > 0.78 and car_dir.dot(other_dir) > 0.25 and _cars_share_local_node(car, other):
@@ -370,7 +370,7 @@ func _path_distance_ahead(car: Dictionary, other: Dictionary) -> float:
 	var dist_b := float(other["edge_dist"])
 
 	var accum := -dist_a
-	var limit := mini(path_a.size(), idx_a + 4)
+	var limit := mini(path_a.size(), idx_a + 18)
 	for i in range(idx_a, limit):
 		var eid := int(path_a[i])
 		if eid == eid_b:
@@ -378,6 +378,8 @@ func _path_distance_ahead(car: Dictionary, other: Dictionary) -> float:
 			if d > 0.0:
 				return d
 		accum += float(graph.edges[eid]["length"])
+		if accum > 76.0:
+			break
 	return -1.0
 
 
@@ -387,14 +389,15 @@ func _next_conflict_zone_ahead(car: Dictionary) -> Dictionary:
 	var eid := int(path[pidx])
 	var accum := float(graph.edges[eid]["length"]) - float(car["edge_dist"])
 
-	for i in range(pidx, mini(path.size(), pidx + 5)):
+	var limit := mini(path.size(), pidx + 18)
+	for i in range(pidx, limit):
 		var to_nid := int(graph.edges[int(path[i])]["to"])
 		var cz_id := int(graph.nodes[to_nid]["conflict_zone_id"])
 		if cz_id >= 0:
 			return {"cz_id": cz_id, "dist": accum}
 		if i + 1 < path.size():
 			accum += float(graph.edges[int(path[i + 1])]["length"])
-		if accum > 64.0:
+		if accum > 76.0:
 			break
 	return {}
 
@@ -403,13 +406,24 @@ func _car_uses_conflict_zone(car: Dictionary, cz_id: int) -> bool:
 	var path: Array = car["path_edges"]
 	var pidx := int(car["path_idx"])
 	var start_i := maxi(0, pidx - 2)
-	var end_i := mini(path.size() - 1, pidx + 5)
-	for i in range(start_i, end_i + 1):
+	for j in range(start_i, pidx + 1):
+		var back_edge: Dictionary = graph.edges[int(path[j])]
+		if int(graph.nodes[int(back_edge["from"])]["conflict_zone_id"]) == cz_id:
+			return true
+		if int(graph.nodes[int(back_edge["to"])]["conflict_zone_id"]) == cz_id:
+			return true
+
+	var accum := float(graph.edges[int(path[pidx])]["length"]) - float(car["edge_dist"])
+	var end_i := mini(path.size(), pidx + 16)
+	for i in range(pidx + 1, end_i):
 		var edge: Dictionary = graph.edges[int(path[i])]
 		if int(graph.nodes[int(edge["from"])]["conflict_zone_id"]) == cz_id:
 			return true
 		if int(graph.nodes[int(edge["to"])]["conflict_zone_id"]) == cz_id:
 			return true
+		accum += float(edge["length"])
+		if accum > 64.0:
+			break
 	return false
 
 
@@ -420,15 +434,24 @@ func _cars_share_local_node(car_a: Dictionary, car_b: Dictionary) -> bool:
 	var idx_b := int(car_b["path_idx"])
 
 	var nodes_a: Array[int] = []
-	for i in range(idx_a, mini(path_a.size(), idx_a + 4)):
+	var accum_a := -float(car_a["edge_dist"])
+	for i in range(idx_a, mini(path_a.size(), idx_a + 12)):
 		var ea: Dictionary = graph.edges[int(path_a[i])]
 		nodes_a.append(int(ea["from"]))
 		nodes_a.append(int(ea["to"]))
+		accum_a += float(ea["length"])
+		if i > idx_a and accum_a > 48.0:
+			break
 
-	for j in range(maxi(0, idx_b - 1), mini(path_b.size(), idx_b + 4)):
+	var accum_b := -float(car_b["edge_dist"])
+	for j in range(maxi(0, idx_b - 1), mini(path_b.size(), idx_b + 12)):
 		var eb: Dictionary = graph.edges[int(path_b[j])]
 		if nodes_a.has(int(eb["from"])) or nodes_a.has(int(eb["to"])):
 			return true
+		if j >= idx_b:
+			accum_b += float(eb["length"])
+			if j > idx_b and accum_b > 48.0:
+				break
 	return false
 
 

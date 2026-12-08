@@ -30,6 +30,7 @@ func build(strokes: Array) -> void:
 	var splits: Dictionary = {}
 	var pair_counter := 0
 	var pair_positions: Dictionary = {}
+	var recorded_pair_hits: Dictionary = {} # "%d_%d" -> Array[Vector2]
 
 	for si in range(strokes.size()):
 		var s_a: RoadStroke = strokes[si]
@@ -39,6 +40,7 @@ func build(strokes: Array) -> void:
 			var s_b: RoadStroke = strokes[sj]
 			if s_b.points.size() < 2:
 				continue
+			var pair_key := "%d_%d" % [s_a.id, s_b.id]
 			for i in range(s_a.points.size() - 1):
 				var j_start := i + 6 if si == sj else 0
 				for j in range(j_start, s_b.points.size() - 1):
@@ -53,12 +55,28 @@ func build(strokes: Array) -> void:
 					if bool(hit["hit"]):
 						var t := float(hit["t"])
 						var u := float(hit["u"])
-						if t > 0.02 and t < 0.98 and u > 0.02 and u < 0.98:
-							var pid := pair_counter
-							pair_counter += 1
-							pair_positions[pid] = hit["pos"]
-							_add_split(splits, s_a.id, i, t, pid, hit["pos"])
-							_add_split(splits, s_b.id, j, u, pid, hit["pos"])
+						var a_end := (i == 0 and t <= 0.02) or (i == s_a.points.size() - 2 and t >= 0.98)
+						var b_end := (j == 0 and u <= 0.02) or (j == s_b.points.size() - 2 and u >= 0.98)
+						if a_end or b_end:
+							continue
+						var hit_pos: Vector2 = hit["pos"]
+						var already_hit := false
+						var existing_hits: Array = recorded_pair_hits.get(pair_key, [])
+						for ep_var in existing_hits:
+							if Vector2(ep_var).distance_to(hit_pos) < 8.0:
+								already_hit = true
+								break
+						if already_hit:
+							continue
+						existing_hits.append(hit_pos)
+						recorded_pair_hits[pair_key] = existing_hits
+						var t_clamped := clampf(t, 0.02, 0.98)
+						var u_clamped := clampf(u, 0.02, 0.98)
+						var pid := pair_counter
+						pair_counter += 1
+						pair_positions[pid] = hit_pos
+						_add_split(splits, s_a.id, i, t_clamped, pid, hit_pos)
+						_add_split(splits, s_b.id, j, u_clamped, pid, hit_pos)
 
 	# Step B: Create nodes & directed edges along each stroke
 	var stroke_first_node: Dictionary = {}
@@ -166,13 +184,28 @@ func build(strokes: Array) -> void:
 		if host_out >= 0:
 			_add_edge(end_nid, host_out, s.id)
 
-	# Assign conflict zones to any merge node (multiple incoming edges)
+	# Assign conflict zones to any merge node (multiple incoming edges),
+	# excluding downstream nodes whose incoming edges only originate from the same crossing.
 	for nid in range(nodes.size()):
 		var n: Dictionary = nodes[nid]
 		var in_e: Array = n["in_edges"]
 		if in_e.size() >= 2 and int(n["conflict_zone_id"]) < 0:
-			var cz_id := _create_conflict_zone(n["pos"], float(n["elevation"]), 20.0)
-			n["conflict_zone_id"] = cz_id
+			var shared_from_cz := -1
+			var all_same_crossing := true
+			for in_eid_var in in_e:
+				var from_nid := int(edges[int(in_eid_var)]["from"])
+				var from_cz := int(nodes[from_nid]["conflict_zone_id"])
+				if from_cz < 0:
+					all_same_crossing = false
+					break
+				if shared_from_cz < 0:
+					shared_from_cz = from_cz
+				elif shared_from_cz != from_cz:
+					all_same_crossing = false
+					break
+			if not all_same_crossing:
+				var cz_id := _create_conflict_zone(n["pos"], float(n["elevation"]), 20.0)
+				n["conflict_zone_id"] = cz_id
 
 	# Step E: Compute max_speed per edge from curvature
 	for eid in range(edges.size()):
@@ -353,6 +386,9 @@ func _find_nearest_host_node(
 		if host_stroke == null:
 			continue
 
+		if absf(float(n["elevation"]) - elev) >= ELEV_TOLERANCE:
+			continue
+
 		if host_stroke.is_fixed:
 			# Snap starts only to IN stubs (near their inner tip), ends only to OUT stubs (near their inner tip)
 			if for_start and host_stroke.terminal_type != "in":
@@ -363,19 +399,18 @@ func _find_nearest_host_node(
 				continue
 			if not for_start and int(n["point_idx"]) != 0:
 				continue
-		else:
-			if absf(float(n["elevation"]) - elev) >= ELEV_TOLERANCE:
-				continue
 
 		var host_pos: Vector2 = n["pos"]
 		var d := pos.distance_to(host_pos)
 		if d > SNAP_CONNECT_RADIUS:
 			continue
 
-		# Avoid backward hairpin hooks when snapping onto the middle of an existing road
+		# Avoid backward hairpin hooks and sideways parallel-lane false snaps
 		if not host_stroke.is_fixed and d > 4.0 and stroke_dir.length_squared() > 0.5:
 			var conn_dir := (pos - host_pos).normalized() if for_start else (host_pos - pos).normalized()
 			if conn_dir.dot(stroke_dir) < -0.25:
+				continue
+			if d > 14.0 and conn_dir.dot(stroke_dir) < 0.45:
 				continue
 
 		var is_term := host_stroke.is_fixed

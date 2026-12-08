@@ -470,4 +470,104 @@ func _run_all() -> bool:
 	if not _assert(is_equal_approx(actual_spd, expected_spd), "Sol car must NOT slow down for Pont 1, 0.40 ramp, or parallel lane (expected %.1f, got %.1f)" % [expected_spd, actual_spd]):
 		return false
 
+	# Test 13: Regression tests from bug review
+	# 13a. Freehand bridge landing ramp (single 0.0 final sample must still produce a smooth ramp, not a cliff)
+	var fh_land_pts := PackedVector2Array([
+		Vector2(200.0, 500.0), Vector2(250.0, 500.0), Vector2(300.0, 500.0),
+		Vector2(350.0, 500.0), Vector2(400.0, 500.0), Vector2(440.0, 500.0),
+	])
+	var fh_land_e := PackedFloat32Array([1.0, 1.0, 1.0, 1.0, 1.0, 0.0])
+	var fh_land_res := PathRouter.build_freehand_stroke(fh_land_pts, fh_land_e, lvl)
+	if not _assert(bool(fh_land_res["valid"]), "Freehand bridge landing onto single 0.0 sample should produce valid ramp: " + str(fh_land_res["reason"])):
+		return false
+	var fhl_elevs: PackedFloat32Array = fh_land_res["elevations"]
+	var fhl_ramp_pts := 0
+	for re in fhl_elevs:
+		if re > 0.08 and re < 0.92:
+			fhl_ramp_pts += 1
+	if not _assert(fhl_ramp_pts >= 2 and absf(fhl_elevs[-1]) <= 0.02, "Freehand landing must have smooth descending ramp (>=2 mid pts) ending at 0.0, got %d" % fhl_ramp_pts):
+		return false
+
+	# 13b. Exact-vertex crossing detection
+	var vx_a := RoadStroke.new()
+	vx_a.id = 850
+	vx_a.points = PackedVector2Array([Vector2(300.0, 500.0), Vector2(400.0, 500.0), Vector2(500.0, 500.0)])
+	vx_a.elevations = PackedFloat32Array([0.0, 0.0, 0.0])
+	var vx_b := RoadStroke.new()
+	vx_b.id = 851
+	vx_b.points = PackedVector2Array([Vector2(400.0, 420.0), Vector2(400.0, 500.0), Vector2(400.0, 580.0)])
+	vx_b.elevations = PackedFloat32Array([0.0, 0.0, 0.0])
+	var vx_graph := RoadGraph.new()
+	vx_graph.build([vx_a, vx_b])
+	if not _assert(vx_graph.conflict_zones.size() == 1, "Exact-vertex ground crossing must produce exactly 1 conflict zone, got %d" % vx_graph.conflict_zones.size()):
+		return false
+
+	# 13c. Fixed terminal elevation isolation (Pont 1 stroke ending over north_out must NOT connect)
+	var north_out_stroke := RoadStroke.create_from_terminal(860, lvl.terminals[1])
+	var p1_over_term := RoadStroke.new()
+	p1_over_term.id = 861
+	p1_over_term.points = PackedVector2Array([Vector2(668.0, 260.0), Vector2(668.0, 132.0)])
+	p1_over_term.elevations = PackedFloat32Array([1.0, 1.0])
+	var term_iso_graph := RoadGraph.new()
+	term_iso_graph.build([north_out_stroke, p1_over_term])
+	var last_p1_nid := -1
+	for nid in range(term_iso_graph.nodes.size()):
+		if int(term_iso_graph.nodes[nid]["stroke_id"]) == 861 and int(term_iso_graph.nodes[nid]["point_idx"]) == 1:
+			last_p1_nid = nid
+	if not _assert(last_p1_nid >= 0 and (term_iso_graph.nodes[last_p1_nid]["out_edges"] as Array).is_empty(), "Pont 1 stroke ending over ground OUT stub must NOT snap vertically to OUT terminal"):
+		return false
+
+	# 13d. Parallel lanes 22px apart must not snap sideways
+	var par_a := RoadStroke.new()
+	par_a.id = 870
+	par_a.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(200.0, 500.0), Vector2(500.0, 500.0)]), 12.0)
+	par_a.elevations = PackedFloat32Array()
+	par_a.elevations.resize(par_a.points.size())
+	par_a.elevations.fill(0.0)
+	var par_b := RoadStroke.new()
+	par_b.id = 871
+	par_b.points = PathRouter._resample_polyline(PackedVector2Array([Vector2(200.0, 522.0), Vector2(500.0, 522.0)]), 12.0)
+	par_b.elevations = PackedFloat32Array()
+	par_b.elevations.resize(par_b.points.size())
+	par_b.elevations.fill(0.0)
+	var par_graph := RoadGraph.new()
+	par_graph.build([par_a, par_b])
+	if not _assert(par_graph.conflict_zones.is_empty(), "Parallel ground lanes 22px apart must NOT snap sideways"):
+		return false
+
+	# 13e. Arc-length car-following across 7 consecutive 4px edges (28px < CAR_STOP_GAP = 30px)
+	var seg_pts := PackedVector2Array()
+	var seg_elevs := PackedFloat32Array()
+	for idx_s in range(10):
+		seg_pts.append(Vector2(200.0 + float(idx_s) * 4.0, 500.0))
+		seg_elevs.append(0.0)
+	var short_stroke := RoadStroke.new()
+	short_stroke.id = 880
+	short_stroke.points = seg_pts
+	short_stroke.elevations = seg_elevs
+	var short_graph := RoadGraph.new()
+	short_graph.build([short_stroke])
+	var short_edges: Array[int] = []
+	for eid in range(short_graph.edges.size()):
+		short_edges.append(eid)
+	var short_sim := TrafficSim.new()
+	short_sim.level = lvl
+	short_sim.graph = short_graph
+	var trail_car := {
+		"id": 10, "color_id": "red", "color": Color.RED,
+		"path_edges": short_edges, "path_idx": 0, "edge_dist": 0.0,
+		"pos": Vector2(200.0, 500.0), "angle": 0.0, "elevation": 0.0,
+		"speed": 150.0, "braking": false, "wait_time": 0.0, "jammed": false, "alive_time": 1.0,
+	}
+	var lead_car := {
+		"id": 11, "color_id": "red", "color": Color.RED,
+		"path_edges": short_edges, "path_idx": 7, "edge_dist": 0.0,
+		"pos": Vector2(228.0, 500.0), "angle": 0.0, "elevation": 0.0,
+		"speed": 0.0, "braking": true, "wait_time": 1.0, "jammed": false, "alive_time": 1.0,
+	}
+	short_sim.cars = [trail_car, lead_car]
+	var follow_spd := short_sim._compute_target_speed(trail_car)
+	if not _assert(is_equal_approx(follow_spd, 0.0), "Car following across 7 short 4px edges (28px < CAR_STOP_GAP) must stop cleanly (got %.1f)" % follow_spd):
+		return false
+
 	return true

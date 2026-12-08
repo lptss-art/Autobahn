@@ -47,15 +47,15 @@ func _draw() -> void:
 	_draw_play_border()
 	_draw_rivers()
 	_draw_solid_obstacles()
-	_draw_roads_by_elevation()
-	_draw_terminal_badges()
+	_draw_roads_and_cars_by_elevation()
+	_draw_terminal_border_badges()
 
 	if is_editing:
 		_draw_flow_arrows()
 		_draw_editor_overlays()
 
 	if sim != null and not sim.cars.is_empty():
-		_draw_cars()
+		_draw_car_jam_bubbles()
 
 
 func _draw_play_border() -> void:
@@ -147,7 +147,8 @@ func _elev_band(avg: float) -> int:
 	return 4
 
 
-func _draw_roads_by_elevation() -> void:
+func _draw_roads_and_cars_by_elevation() -> void:
+	var has_cars := (sim != null and not sim.cars.is_empty())
 	for band in range(5):
 		# Pass 1: Bridge/ramp shadows & pillars
 		if band >= 1:
@@ -164,6 +165,14 @@ func _draw_roads_by_elevation() -> void:
 		for s_var in strokes:
 			var s: RoadStroke = s_var
 			_draw_stroke_band_body(s, band, false)
+
+		# Terminal stub chevrons & anchor rings sit on ground (band 0) underneath bridges
+		if band == 0:
+			_draw_terminal_stub_markings()
+
+		# Pass 4: Cars belonging to this elevation band so lower traffic passes UNDER bridges
+		if has_cars:
+			_draw_cars_for_band(band)
 
 
 func _elev_shadow_offset(elev: float) -> Vector2:
@@ -186,8 +195,8 @@ func _draw_stroke_band_shadow(s: RoadStroke, band: int) -> void:
 			continue
 		var p0 := s.points[i] + _elev_shadow_offset(e0)
 		var p1 := s.points[i + 1] + _elev_shadow_offset(e1)
-		var hw0 := lerpf(11.5, 17.5, clampf(e0 * 0.5, 0.0, 1.0))
-		var hw1 := lerpf(11.5, 17.5, clampf(e1 * 0.5, 0.0, 1.0))
+		var hw0 := lerpf(13.0, 19.0, clampf(e0 * 0.5, 0.0, 1.0))
+		var hw1 := lerpf(13.0, 19.0, clampf(e1 * 0.5, 0.0, 1.0))
 		var a0 := clampf(e0 * 0.24, 0.0, 0.34)
 		var a1 := clampf(e1 * 0.24, 0.0, 0.34)
 		var c0 := Color(0.12, 0.14, 0.20, a0)
@@ -262,20 +271,20 @@ func _draw_stroke_band_body(s: RoadStroke, band: int, outline_pass: bool) -> voi
 					draw_line(mid + perp * inner_r, mid + perp * outer_r, tick_col, 1.8, true)
 					draw_line(mid - perp * inner_r, mid - perp * outer_r, tick_col, 1.8, true)
 		else:
-			_draw_quad_segment(p0, p1, n0, n1, 10.0, 10.0, ROAD_FILL, ROAD_FILL)
+			_draw_quad_segment(p0, p1, n0, n1, 11.5, 11.5, ROAD_FILL, ROAD_FILL)
 			if i == 0:
-				draw_circle(p0, 10.0, ROAD_FILL)
+				draw_circle(p0, 11.5, ROAD_FILL)
 			if i + 1 == last_idx:
-				draw_circle(p1, 10.0, ROAD_FILL)
+				draw_circle(p1, 11.5, ROAD_FILL)
 
 			if s.is_fixed:
 				var term_col := level.get_color(s.color_id)
 				var inner_col := term_col.lerp(ROAD_FILL, 0.45)
-				_draw_quad_segment(p0, p1, n0, n1, 7.5, 7.5, inner_col, inner_col)
+				_draw_quad_segment(p0, p1, n0, n1, 8.5, 8.5, inner_col, inner_col)
 				if i == 0:
-					draw_circle(p0, 7.5, inner_col)
+					draw_circle(p0, 8.5, inner_col)
 				if i + 1 == last_idx:
-					draw_circle(p1, 7.5, inner_col)
+					draw_circle(p1, 8.5, inner_col)
 
 			# Crisp directional arrows across all bands (Ground, Ramps, Pont 1, Pont 2)
 			var seg_len := p0.distance_to(p1)
@@ -284,14 +293,14 @@ func _draw_stroke_band_body(s: RoadStroke, band: int, outline_pass: bool) -> voi
 				dist_accum = 0.0
 				var mid := p0.lerp(p1, 0.5)
 				var dir := (p1 - p0).normalized()
-				_draw_dir_arrow(mid, dir, Color(1.0, 1.0, 1.0, 0.82), 5.2)
+				_draw_dir_arrow(mid, dir, Color(1.0, 1.0, 1.0, 0.82), 5.8)
 
 			# Bridge guardrail post dots
 			if (band == 2 or band == 4) and i % 2 == 0:
 				var dir := (p1 - p0).normalized()
 				var perp := Vector2(-dir.y, dir.x)
 				var mid := p0.lerp(p1, 0.5)
-				var post_off := 14.3 if band == 2 else 16.6
+				var post_off := 15.8 if band == 2 else 18.1
 				draw_circle(mid + perp * post_off, 2.0, Color.WHITE)
 				draw_circle(mid - perp * post_off, 2.0, Color.WHITE)
 				if band == 4:
@@ -301,20 +310,20 @@ func _draw_stroke_band_body(s: RoadStroke, band: int, outline_pass: bool) -> voi
 
 func _outer_half_width(e: float) -> float:
 	if e <= 1.0:
-		return lerpf(12.5, 17.0, clampf(e, 0.0, 1.0))
-	return lerpf(17.0, 19.5, clampf(e - 1.0, 0.0, 1.0))
+		return lerpf(14.0, 18.5, clampf(e, 0.0, 1.0))
+	return lerpf(18.5, 21.0, clampf(e - 1.0, 0.0, 1.0))
 
 
 func _rail_half_width(e: float) -> float:
 	if e <= 1.0:
-		return lerpf(11.0, 15.5, clampf(e, 0.0, 1.0))
-	return lerpf(15.5, 18.0, clampf(e - 1.0, 0.0, 1.0))
+		return lerpf(12.5, 17.0, clampf(e, 0.0, 1.0))
+	return lerpf(17.0, 19.5, clampf(e - 1.0, 0.0, 1.0))
 
 
 func _deck_half_width(e: float) -> float:
 	if e <= 1.0:
-		return lerpf(10.0, 12.8, clampf(e, 0.0, 1.0))
-	return lerpf(12.8, 14.8, clampf(e - 1.0, 0.0, 1.0))
+		return lerpf(11.5, 14.3, clampf(e, 0.0, 1.0))
+	return lerpf(14.3, 16.3, clampf(e - 1.0, 0.0, 1.0))
 
 
 func _rail_color(e: float) -> Color:
@@ -370,7 +379,7 @@ func _draw_quad_segment(
 	)
 
 
-func _draw_terminal_badges() -> void:
+func _draw_terminal_stub_markings() -> void:
 	for term in level.terminals:
 		var pts: PackedVector2Array = term["points"]
 		var col := level.get_color(str(term["color_id"]))
@@ -380,11 +389,21 @@ func _draw_terminal_badges() -> void:
 		var dir := (pts[1] - pts[0]).normalized()
 
 		# Bold directional arrow on stub
-		_draw_chevron(outer.lerp(tip, 0.5), dir, col, 7.5)
+		_draw_chevron(outer.lerp(tip, 0.5), dir, col, 8.0)
 
 		# Connection anchor ring at inner end
-		draw_circle(tip, 6.5, Color("#FFFDF7"))
-		draw_arc(tip, 6.5, 0.0, TAU, 16, col, 3.0, true)
+		draw_circle(tip, 7.0, Color("#FFFDF7"))
+		draw_arc(tip, 7.0, 0.0, TAU, 16, col, 3.0, true)
+
+
+func _draw_terminal_border_badges() -> void:
+	for term in level.terminals:
+		var pts: PackedVector2Array = term["points"]
+		var col := level.get_color(str(term["color_id"]))
+		var is_in := (str(term["type"]) == "in")
+		var tip := pts[-1] if is_in else pts[0]
+		var outer := pts[0] if is_in else pts[-1]
+		var dir := (pts[1] - pts[0]).normalized()
 
 		# Colored pill badge at screen border (kept clear of top/bottom HUD bars)
 		var badge_pos := outer - dir * 16.0 if is_in else outer + dir * 16.0
@@ -486,8 +505,8 @@ func _draw_editor_overlays() -> void:
 	if tool_mode == "erase" and bool(hover_erase_span.get("found", false)):
 		var span_pts: PackedVector2Array = hover_erase_span["points"]
 		if span_pts.size() >= 2:
-			draw_polyline(span_pts, ERASE_HIGHLIGHT, 28.0, true)
-			draw_polyline(span_pts, Color("#9F1239"), 18.0, true)
+			draw_polyline(span_pts, ERASE_HIGHLIGHT, 31.0, true)
+			draw_polyline(span_pts, Color("#9F1239"), 21.0, true)
 			draw_circle(span_pts[0], 7.0, ERASE_HIGHLIGHT)
 			draw_circle(span_pts[-1], 7.0, ERASE_HIGHLIGHT)
 			draw_arc(span_pts[0], 7.0, 0.0, TAU, 14, Color.WHITE, 2.0, true)
@@ -511,9 +530,9 @@ func _draw_editor_overlays() -> void:
 				rc0.a = 0.78
 				rc1.a = 0.78
 				_draw_quad_segment(prev_pts[i], prev_pts[i + 1], p_perps[i], p_perps[i + 1], hw0, hw1, rc0, rc1)
-		draw_polyline(prev_pts, col, 20.0, true)
-		draw_circle(prev_pts[0], 10.0, col)
-		draw_circle(prev_pts[-1], 10.0, col)
+		draw_polyline(prev_pts, col, 23.0, true)
+		draw_circle(prev_pts[0], 11.5, col)
+		draw_circle(prev_pts[-1], 11.5, col)
 		for i in range(0, prev_pts.size() - 1, 3):
 			var dir := (prev_pts[i + 1] - prev_pts[i]).normalized()
 			_draw_dir_arrow(prev_pts[i].lerp(prev_pts[i + 1], 0.5), dir, Color(1, 1, 1, 0.85), 5.0)
@@ -547,41 +566,52 @@ func _draw_editor_overlays() -> void:
 		draw_string(ThemeDB.fallback_font, pill_pos + Vector2(7.0, 15.0), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
 
 
-func _draw_cars() -> void:
-	var sorted_cars := sim.cars.duplicate()
-	sorted_cars.sort_custom(func(a, b): return float(a["elevation"]) < float(b["elevation"]))
+func _draw_cars_for_band(band: int) -> void:
+	var band_cars: Array[Dictionary] = []
+	for car in sim.cars:
+		if _elev_band(float(car["elevation"])) == band:
+			band_cars.append(car)
+	if band_cars.is_empty():
+		return
+	band_cars.sort_custom(func(a, b): return float(a["elevation"]) < float(b["elevation"]))
+	for car in band_cars:
+		_draw_car_body(car)
 
-	for car in sorted_cars:
-		var pos: Vector2 = car["pos"]
-		var ang := float(car["angle"])
-		var elev := float(car["elevation"])
-		var col: Color = car["color"]
 
-		# Drop shadow
-		var sh_off := Vector2(2.5 + elev * 3.5, 3.5 + elev * 4.5)
-		_draw_rotated_box(pos + sh_off, ang, Vector2(22.0, 13.0), Color(0, 0, 0, 0.24))
+func _draw_car_body(car: Dictionary) -> void:
+	var pos: Vector2 = car["pos"]
+	var ang := float(car["angle"])
+	var elev := float(car["elevation"])
+	var col: Color = car["color"]
 
-		# Car body (chunky toy-car silhouette)
-		_draw_rotated_box(pos, ang, Vector2(22.0, 13.5), ROAD_OUTLINE)
-		_draw_rotated_box(pos, ang, Vector2(19.0, 10.5), col)
+	# Drop shadow
+	var sh_off := Vector2(3.0 + elev * 3.8, 4.0 + elev * 4.8)
+	_draw_rotated_box(pos + sh_off, ang, Vector2(27.0, 16.0), Color(0, 0, 0, 0.24))
 
-		# Front windshield & subtle rear window
-		var fwd := Vector2.from_angle(ang)
-		_draw_rotated_box(pos + fwd * 3.4, ang, Vector2(5.2, 8.0), Color("#E0F2FE"))
-		_draw_rotated_box(pos - fwd * 4.5, ang, Vector2(2.6, 7.2), Color(0.85, 0.94, 1.0, 0.7))
+	# Car body (chunky toy-car silhouette, ~27 x 16.5 px)
+	_draw_rotated_box(pos, ang, Vector2(27.0, 16.5), ROAD_OUTLINE)
+	_draw_rotated_box(pos, ang, Vector2(23.6, 13.2), col)
 
-		# Brake lights
-		if bool(car["braking"]):
-			var perp := Vector2(-fwd.y, fwd.x)
-			draw_circle(pos - fwd * 8.6 + perp * 3.3, 2.2, Color("#FF2E2E"))
-			draw_circle(pos - fwd * 8.6 - perp * 3.3, 2.2, Color("#FF2E2E"))
+	# Front windshield & subtle rear window
+	var fwd := Vector2.from_angle(ang)
+	_draw_rotated_box(pos + fwd * 4.2, ang, Vector2(6.4, 10.2), Color("#E0F2FE"))
+	_draw_rotated_box(pos - fwd * 5.6, ang, Vector2(3.2, 9.2), Color(0.85, 0.94, 1.0, 0.7))
 
-		# Warning bubble if stuck for a while
+	# Brake lights
+	if bool(car["braking"]):
+		var perp := Vector2(-fwd.y, fwd.x)
+		draw_circle(pos - fwd * 10.6 + perp * 4.2, 2.6, Color("#FF2E2E"))
+		draw_circle(pos - fwd * 10.6 - perp * 4.2, 2.6, Color("#FF2E2E"))
+
+
+func _draw_car_jam_bubbles() -> void:
+	for car in sim.cars:
 		if bool(car["jammed"]) or float(car["wait_time"]) > 2.5:
-			var bubble_pos := pos + Vector2(0.0, -19.0)
-			draw_circle(bubble_pos, 8.5, Color("#EF4444"))
-			draw_arc(bubble_pos, 8.5, 0.0, TAU, 14, Color.WHITE, 1.8, true)
-			draw_string(ThemeDB.fallback_font, bubble_pos + Vector2(-2.0, 4.0), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+			var pos: Vector2 = car["pos"]
+			var bubble_pos := pos + Vector2(0.0, -22.0)
+			draw_circle(bubble_pos, 9.0, Color("#EF4444"))
+			draw_arc(bubble_pos, 9.0, 0.0, TAU, 14, Color.WHITE, 1.8, true)
+			draw_string(ThemeDB.fallback_font, bubble_pos + Vector2(-2.2, 4.5), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
 
 
 func _draw_rotated_box(center: Vector2, angle: float, size: Vector2, color: Color) -> void:

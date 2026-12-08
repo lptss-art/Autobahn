@@ -148,7 +148,7 @@ static func build_snap_stroke(
 				continue
 			ctrl_pts.append(p)
 			var frac := sub_cum[j] / sub_total
-			var e_interp := _ramp_segment_elevation(ea, eb, sub_cum[j], sub_total)
+			var e_interp := ea
 			if j == 0:
 				e_interp = ea
 			elif j == sub_pts.size() - 1:
@@ -156,7 +156,7 @@ static func build_snap_stroke(
 			elif absf(ea - eb) < 0.01:
 				e_interp = ea
 			else:
-				e_interp = _ramp_segment_elevation(ea, eb, frac * sub_total, sub_total)
+				e_interp = lerpf(ea, eb, frac)
 			ctrl_elevs.append(e_interp)
 
 	if ctrl_pts.size() < 2:
@@ -468,7 +468,7 @@ static func _validate_polyline(
 			"invalid_points": invalid_pts,
 		}
 
-	# 1. Steep elevation ramp check (scaled by elevation jump: 1 tier = 38px, 2 tiers = 76px)
+	# 1. Steep elevation ramp check (scaled by elevation jump + per-segment slope check)
 	var tier_delta := maxf(1.0, absf(elevs[-1] - elevs[0])) if elevs.size() >= 2 else 1.0
 	if elevs.size() >= 2 and absf(elevs[-1] - elevs[0]) >= 0.85 and total_len < MIN_RAMP_SPAN * tier_delta:
 		@warning_ignore("integer_division")
@@ -478,6 +478,17 @@ static func _validate_polyline(
 			"reason": "Rampe de pont trop raide ! Allonge le tracé.",
 			"invalid_points": invalid_pts,
 		}
+	if elevs.size() == pts.size():
+		for i in range(pts.size() - 1):
+			var seg_len := maxf(pts[i].distance_to(pts[i + 1]), 1.0)
+			var slope := absf(elevs[i + 1] - elevs[i]) / seg_len
+			if slope > 0.068:
+				invalid_pts.append(pts[i].lerp(pts[i + 1], 0.5))
+				return {
+					"valid": false,
+					"reason": "Rampe de pont trop raide ! Allonge le tracé.",
+					"invalid_points": invalid_pts,
+				}
 
 	# 2. Terminal tangent alignment check
 	if start_term_dir.length_squared() > 0.5 and pts.size() >= 2:
@@ -686,7 +697,7 @@ static func _build_water_aware_span_elevations(
 
 	var cum := _cumulative_lengths(span_pts)
 	var total := maxf(cum[-1], 0.001)
-	var tier_delta := maxf(1.0, absf(eb - ea))
+	var tier_delta := absf(eb - ea)
 	var ramp := minf(RAMP_LENGTH * tier_delta, total * 0.72)
 
 	var water_start := -1.0
@@ -753,11 +764,19 @@ static func _apply_freehand_ramps(cum: PackedFloat32Array, elevs: PackedFloat32A
 			var r_start := s_trans
 			var r_end := s_trans
 			if to_e > from_e:
-				r_end = s_trans
-				r_start = maxf(0.0, s_trans - r_len)
+				if s_trans < r_len:
+					r_start = 0.0
+					r_end = minf(total, r_len)
+				else:
+					r_end = s_trans
+					r_start = maxf(0.0, s_trans - r_len)
 			else:
-				r_start = s_trans
-				r_end = minf(total, s_trans + r_len)
+				if total - s_trans < r_len:
+					r_end = total
+					r_start = maxf(0.0, total - r_len)
+				else:
+					r_start = s_trans
+					r_end = minf(total, s_trans + r_len)
 			ramps.append({
 				"start": r_start,
 				"end": r_end,
@@ -782,6 +801,8 @@ static func _apply_freehand_ramps(cum: PackedFloat32Array, elevs: PackedFloat32A
 				var t := clampf((s - r_start) / span, 0.0, 1.0)
 				var u := t * t * (3.0 - 2.0 * t)
 				out[i] = lerpf(from_e, to_e, u)
+	out[0] = tiers[0]
+	out[n - 1] = tiers[n - 1]
 	return out
 
 

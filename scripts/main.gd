@@ -167,6 +167,8 @@ func _handle_mouse_motion() -> void:
 			preview_pts.append(end_pos)
 			preview_elevs.append(end_elev)
 			preview = PathRouter.build_snap_stroke(preview_pts, preview_elevs, level, start_term_dir, end_dir)
+		elif snap_waypoints.size() >= 2:
+			preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir, Vector2.ZERO)
 		else:
 			preview = {}
 
@@ -185,10 +187,12 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 		_on_elevation_selected(maxi(0, target_elevation - 1))
 		return
 
-	# Right click commits snap chain or erases hovered span
+	# Right click commits snap chain, cancels active drag, or erases hovered span
 	if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 		if draw_phase == DrawPhase.SNAP_CHAIN:
 			_commit_snap_chain()
+		elif draw_phase != DrawPhase.NONE:
+			_cancel_drawing()
 		else:
 			var span := PathRouter.find_erase_span(mouse_pos, strokes)
 			if bool(span.get("found", false)):
@@ -457,6 +461,13 @@ func _on_elevation_selected(elev: int) -> void:
 		tool_mode = "draw"
 	if draw_phase == DrawPhase.SNAP_CHAIN and snap_waypoints.size() >= 1:
 		_handle_mouse_motion()
+	elif draw_phase == DrawPhase.FREEHAND and not raw_elevs.is_empty():
+		raw_elevs[raw_elevs.size() - 1] = float(target_elevation)
+		var end_dir := Vector2.ZERO
+		if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "out":
+			end_dir = snap_target.get("terminal_dir", Vector2.ZERO)
+		preview = PathRouter.build_freehand_stroke(raw_pts, raw_elevs, level, start_term_dir, end_dir)
+		_sync_views()
 	else:
 		_sync_views()
 
