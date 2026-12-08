@@ -336,4 +336,65 @@ func _run_all() -> bool:
 	if not _assert(fhr_elevs[0] >= 0.98 and fhr_elevs[-1] <= 0.02, "Freehand 1->0 should start at 1.0 and settle at 0.0"):
 		return false
 
+	# Test 10: Multi-tier transitions (0->1->2->1->0, direct 0->2), cross-tier snapping, and 3-level bridge stack
+	var multi_tier := PathRouter.build_snap_stroke(
+		PackedVector2Array([
+			Vector2(180.0, 420.0), Vector2(280.0, 420.0), Vector2(380.0, 420.0),
+			Vector2(480.0, 420.0), Vector2(580.0, 420.0),
+		]),
+		PackedFloat32Array([0.0, 1.0, 2.0, 1.0, 0.0]),
+		lvl
+	)
+	if not _assert(bool(multi_tier["valid"]), "0->1->2->1->0 transition should be valid: " + str(multi_tier["reason"])):
+		return false
+	var direct_0_2 := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(200.0, 520.0), Vector2(360.0, 520.0)]),
+		PackedFloat32Array([0.0, 2.0]),
+		lvl
+	)
+	if not _assert(bool(direct_0_2["valid"]), "Direct 0->2 transition >= 76px should be valid: " + str(direct_0_2["reason"])):
+		return false
+
+	var sol_stroke := RoadStroke.new()
+	sol_stroke.id = 700
+	sol_stroke.points = PackedVector2Array([Vector2(250.0, 460.0), Vector2(550.0, 460.0)])
+	sol_stroke.elevations = PackedFloat32Array([0.0, 0.0])
+	var cross_snap := PathRouter.find_snap_target(Vector2(400.0, 465.0), [sol_stroke], 1.0)
+	if not _assert(bool(cross_snap["snapped"]) and bool(cross_snap.get("cross_tier", false)) and absf(float(cross_snap["elevation"])) < 0.05, "Cross-tier snap should attach to Sol road when target_elev=1"):
+		return false
+
+	var p1_stroke := RoadStroke.new()
+	p1_stroke.id = 701
+	p1_stroke.points = PackedVector2Array([Vector2(400.0, 360.0), Vector2(400.0, 560.0)])
+	p1_stroke.elevations = PackedFloat32Array([1.0, 1.0])
+	var p2_stroke := RoadStroke.new()
+	p2_stroke.id = 702
+	p2_stroke.points = PackedVector2Array([Vector2(300.0, 410.0), Vector2(500.0, 510.0)])
+	p2_stroke.elevations = PackedFloat32Array([2.0, 2.0])
+	var stack_graph := RoadGraph.new()
+	stack_graph.build([sol_stroke, p1_stroke, p2_stroke])
+	if not _assert(stack_graph.conflict_zones.is_empty(), "3-level Sol/Pont1/Pont2 stack should have 0 conflict zones"):
+		return false
+
+	# Test 11: Curvature auto-relaxation & freehand valid-prefix recovery
+	var mild_corner := PathRouter.build_snap_stroke(
+		PackedVector2Array([Vector2(220.0, 450.0), Vector2(300.0, 450.0), Vector2(300.0, 530.0)]),
+		PackedFloat32Array([0.0, 0.0, 0.0]),
+		lvl
+	)
+	if not _assert(bool(mild_corner["valid"]), "Moderate 90-deg corner should auto-relax into a valid curve: " + str(mild_corner["reason"])):
+		return false
+
+	var prefix_test_pts := PackedVector2Array([
+		Vector2(200.0, 560.0), Vector2(260.0, 560.0), Vector2(320.0, 560.0),
+		Vector2(380.0, 560.0), Vector2(440.0, 560.0), Vector2(385.0, 570.0),
+	])
+	var prefix_test_e := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var fh_fail_with_prefix := PathRouter.build_freehand_stroke(prefix_test_pts, prefix_test_e, lvl)
+	if not _assert(not bool(fh_fail_with_prefix["valid"]), "Freehand ending in hairpin should still fail validation"):
+		return false
+	var recovered_pts: PackedVector2Array = fh_fail_with_prefix.get("valid_prefix_points", PackedVector2Array())
+	if not _assert(recovered_pts.size() >= 4, "Freehand ending in hairpin should recover a valid prefix instead of discarding everything"):
+		return false
+
 	return true

@@ -25,6 +25,8 @@ static func build_freehand_stroke(
 			"valid": false,
 			"reason": "Tracé trop court.",
 			"invalid_points": PackedVector2Array(),
+			"valid_prefix_points": PackedVector2Array(),
+			"valid_prefix_elevations": PackedFloat32Array(),
 		}
 
 	var dedup_pts := PackedVector2Array()
@@ -43,6 +45,8 @@ static func build_freehand_stroke(
 			"valid": false,
 			"reason": "Tracé trop court.",
 			"invalid_points": PackedVector2Array(),
+			"valid_prefix_points": PackedVector2Array(),
+			"valid_prefix_elevations": PackedFloat32Array(),
 		}
 
 	var raw_cum := _cumulative_lengths(dedup_pts)
@@ -58,9 +62,11 @@ static func build_freehand_stroke(
 			"valid": false,
 			"reason": "Tracé trop court.",
 			"invalid_points": PackedVector2Array(),
+			"valid_prefix_points": PackedVector2Array(),
+			"valid_prefix_elevations": PackedFloat32Array(),
 		}
 
-	# Map elevations from raw stroke along normalized arc length, then smooth ramps
+	# Map elevations from raw stroke along normalized arc length, then build clean ramps
 	var res_cum := _cumulative_lengths(resampled)
 	var res_total := maxf(res_cum[-1], 0.001)
 	var elevs := PackedFloat32Array()
@@ -72,13 +78,27 @@ static func build_freehand_stroke(
 
 	elevs = _apply_freehand_ramps(res_cum, elevs)
 
+	var relaxed := _auto_relax_tight_bends(resampled, elevs, level)
+	resampled = relaxed["points"]
+	elevs = relaxed["elevations"]
+
 	var validation := _validate_polyline(resampled, elevs, level, start_term_dir, end_term_dir)
+	var prefix_pts := PackedVector2Array()
+	var prefix_elevs := PackedFloat32Array()
+	if not bool(validation["valid"]):
+		var prefix := extract_valid_prefix(resampled, elevs, level, start_term_dir)
+		if bool(prefix["found"]):
+			prefix_pts = prefix["points"]
+			prefix_elevs = prefix["elevations"]
+
 	return {
 		"points": resampled,
 		"elevations": elevs,
 		"valid": validation["valid"],
 		"reason": validation["reason"],
 		"invalid_points": validation["invalid_points"],
+		"valid_prefix_points": prefix_pts,
+		"valid_prefix_elevations": prefix_elevs,
 	}
 
 
@@ -177,6 +197,10 @@ static func build_snap_stroke(
 		var s := (cum_after[k] / total_after) * total_before
 		final_elevs[k] = _sample_scalar_along_arc(cum_before, raw_spline_elevs, s)
 
+	var relaxed := _auto_relax_tight_bends(resampled, final_elevs, level)
+	resampled = relaxed["points"]
+	final_elevs = relaxed["elevations"]
+
 	var validation := _validate_polyline(resampled, final_elevs, level, start_term_dir, end_term_dir)
 	var valid: bool = bool(validation["valid"]) and not astar_failed
 	var reason: String = str(validation["reason"])
@@ -200,6 +224,7 @@ static func find_snap_target(
 ) -> Dictionary:
 	var best_term := {"snapped": false, "distance": radius + 1.0}
 	var best_road := {"snapped": false, "distance": radius + 1.0}
+	var best_cross := {"snapped": false, "distance": radius + 1.0}
 
 	for s_var in strokes:
 		var s: RoadStroke = s_var
@@ -219,28 +244,45 @@ static func find_snap_target(
 					"elevation": 0.0,
 					"terminal_type": s.terminal_type,
 					"terminal_dir": term_dir,
+					"cross_tier": false,
 					"distance": d,
 				}
 		else:
 			var info := s.closest_point_info(world_pos)
 			var d := float(info["distance"])
 			var elev := float(info["elevation"])
-			if d <= radius and absf(elev - target_elev) < 0.45 and d < float(best_road["distance"]):
-				best_road = {
-					"snapped": true,
-					"pos": info["point"],
-					"stroke_id": s.id,
-					"point_idx": int(info["index"]),
-					"elevation": elev,
-					"terminal_type": "",
-					"terminal_dir": Vector2.ZERO,
-					"distance": d,
-				}
+			if d <= radius:
+				if absf(elev - target_elev) < 0.45 and d < float(best_road["distance"]):
+					best_road = {
+						"snapped": true,
+						"pos": info["point"],
+						"stroke_id": s.id,
+						"point_idx": int(info["index"]),
+						"elevation": elev,
+						"terminal_type": "",
+						"terminal_dir": Vector2.ZERO,
+						"cross_tier": false,
+						"distance": d,
+					}
+				elif absf(elev - target_elev) >= 0.45 and d < float(best_cross["distance"]):
+					best_cross = {
+						"snapped": true,
+						"pos": info["point"],
+						"stroke_id": s.id,
+						"point_idx": int(info["index"]),
+						"elevation": elev,
+						"terminal_type": "",
+						"terminal_dir": Vector2.ZERO,
+						"cross_tier": true,
+						"distance": d,
+					}
 
 	if bool(best_term["snapped"]):
 		return best_term
 	if bool(best_road["snapped"]):
 		return best_road
+	if bool(best_cross["snapped"]):
+		return best_cross
 	return {
 		"snapped": false,
 		"pos": world_pos,
@@ -249,6 +291,7 @@ static func find_snap_target(
 		"elevation": target_elev,
 		"terminal_type": "",
 		"terminal_dir": Vector2.ZERO,
+		"cross_tier": false,
 		"distance": INF,
 	}
 
@@ -425,8 +468,9 @@ static func _validate_polyline(
 			"invalid_points": invalid_pts,
 		}
 
-	# 1. Steep elevation ramp check
-	if elevs.size() >= 2 and absf(elevs[-1] - elevs[0]) >= 0.85 and total_len < MIN_RAMP_SPAN:
+	# 1. Steep elevation ramp check (scaled by elevation jump: 1 tier = 38px, 2 tiers = 76px)
+	var tier_delta := maxf(1.0, absf(elevs[-1] - elevs[0])) if elevs.size() >= 2 else 1.0
+	if elevs.size() >= 2 and absf(elevs[-1] - elevs[0]) >= 0.85 and total_len < MIN_RAMP_SPAN * tier_delta:
 		@warning_ignore("integer_division")
 		invalid_pts.append(pts[pts.size() / 2])
 		return {
@@ -462,32 +506,7 @@ static func _validate_polyline(
 
 	# 4. Minimum turning radius & sharp bend check
 	for i in range(1, pts.size() - 1):
-		var v1 := pts[i] - pts[i - 1]
-		var v2 := pts[i + 1] - pts[i]
-		var a := v1.length()
-		var b := v2.length()
-		if a < 1.0 or b < 1.0:
-			continue
-		var theta := absf(v1.angle_to(v2))
-		var c := pts[i - 1].distance_to(pts[i + 1])
-		var area := 0.5 * absf(v1.cross(v2))
-		var r := (a * b * c) / (4.0 * area) if area > 0.001 else INF
-		var bad := (theta > MAX_SINGLE_STEP_ANGLE) or (theta > 0.14 and r < MIN_TURN_RADIUS)
-
-		if not bad and i >= 2 and i <= pts.size() - 3:
-			var w1 := pts[i] - pts[i - 2]
-			var w2 := pts[i + 2] - pts[i]
-			var wa := w1.length()
-			var wb := w2.length()
-			if wa > 2.0 and wb > 2.0:
-				var wtheta := absf(w1.angle_to(w2))
-				var wc := pts[i - 2].distance_to(pts[i + 2])
-				var warea := 0.5 * absf(w1.cross(w2))
-				var wr := (wa * wb * wc) / (4.0 * warea) if warea > 0.001 else INF
-				if wtheta > deg_to_rad(88.0) or (wtheta > 0.20 and wr < MIN_TURN_RADIUS):
-					bad = true
-
-		if bad:
+		if _is_point_turn_invalid(pts, i, MIN_TURN_RADIUS):
 			invalid_pts.append(pts[i])
 			if reason.is_empty():
 				reason = "Virage trop serré ! Élargis la courbe."
@@ -496,6 +515,141 @@ static func _validate_polyline(
 		"valid": reason.is_empty(),
 		"reason": reason,
 		"invalid_points": invalid_pts,
+	}
+
+
+static func _is_point_turn_invalid(pts: PackedVector2Array, i: int, min_radius: float) -> bool:
+	if i < 1 or i >= pts.size() - 1:
+		return false
+	var v1 := pts[i] - pts[i - 1]
+	var v2 := pts[i + 1] - pts[i]
+	var a := v1.length()
+	var b := v2.length()
+	if a >= 1.0 and b >= 1.0:
+		var theta := absf(v1.angle_to(v2))
+		var c := pts[i - 1].distance_to(pts[i + 1])
+		var area := 0.5 * absf(v1.cross(v2))
+		var r := (a * b * c) / (4.0 * area) if area > 0.001 else INF
+		if theta > MAX_SINGLE_STEP_ANGLE or (theta > 0.14 and r < min_radius):
+			return true
+
+	if i >= 2 and i <= pts.size() - 3:
+		var w1 := pts[i] - pts[i - 2]
+		var w2 := pts[i + 2] - pts[i]
+		var wa := w1.length()
+		var wb := w2.length()
+		if wa > 2.0 and wb > 2.0:
+			var wtheta := absf(w1.angle_to(w2))
+			var wc := pts[i - 2].distance_to(pts[i + 2])
+			var warea := 0.5 * absf(w1.cross(w2))
+			var wr := (wa * wb * wc) / (4.0 * warea) if warea > 0.001 else INF
+			if wtheta > deg_to_rad(88.0) or (wtheta > 0.20 and wr < min_radius):
+				return true
+	return false
+
+
+static func _auto_relax_tight_bends(
+	pts: PackedVector2Array,
+	elevs: PackedFloat32Array,
+	level: LevelData
+) -> Dictionary:
+	var n := pts.size()
+	if n < 5:
+		return {"points": pts, "elevations": elevs}
+
+	var cur := pts.duplicate()
+	var moved := false
+	for _pass in range(8):
+		var next := cur.duplicate()
+		var pass_moved := false
+		for i in range(1, n - 1):
+			var is_tight := _is_point_turn_invalid(cur, i, MIN_TURN_RADIUS + 4.0)
+			var neighbor_tight := _is_point_turn_invalid(cur, i - 1, MIN_TURN_RADIUS + 4.0) or _is_point_turn_invalid(cur, i + 1, MIN_TURN_RADIUS + 4.0)
+			if not is_tight and not neighbor_tight:
+				continue
+			# Leave extreme hairpins (> 130 deg over a 4-step window) unrelaxed so impossible U-turns still reject
+			var back_i := maxi(0, i - 4)
+			var fwd_i := mini(n - 1, i + 4)
+			if back_i < i and fwd_i > i:
+				var d_in := (cur[i] - cur[back_i]).normalized()
+				var d_out := (cur[fwd_i] - cur[i]).normalized()
+				if d_in.dot(d_out) < -0.64:
+					continue
+
+			var candidate := cur[i] * 0.5 + 0.25 * (cur[i - 1] + cur[i + 1])
+			var e := elevs[i] if i < elevs.size() else 0.0
+			if not level.is_point_blocked(candidate, e, 10.0):
+				next[i] = candidate
+				pass_moved = true
+		cur = next
+		if pass_moved:
+			moved = true
+		else:
+			break
+
+	if not moved:
+		return {"points": pts, "elevations": elevs}
+
+	var cum_before := _cumulative_lengths(cur)
+	var resampled := _resample_polyline(cur, RESAMPLE_STEP)
+	var cum_after := _cumulative_lengths(resampled)
+	var total_before := maxf(cum_before[-1], 0.001)
+	var total_after := maxf(cum_after[-1], 0.001)
+	var new_elevs := PackedFloat32Array()
+	new_elevs.resize(resampled.size())
+	for k in range(resampled.size()):
+		var s := (cum_after[k] / total_after) * total_before
+		new_elevs[k] = _sample_scalar_along_arc(cum_before, elevs, s)
+	return {"points": resampled, "elevations": new_elevs}
+
+
+static func extract_valid_prefix(
+	pts: PackedVector2Array,
+	elevs: PackedFloat32Array,
+	level: LevelData,
+	start_term_dir: Vector2 = Vector2.ZERO
+) -> Dictionary:
+	var empty := {
+		"found": false,
+		"points": PackedVector2Array(),
+		"elevations": PackedFloat32Array(),
+	}
+	if pts.size() < 4:
+		return empty
+
+	if start_term_dir.length_squared() > 0.5:
+		var look_i := mini(2, pts.size() - 1)
+		if (pts[look_i] - pts[0]).normalized().dot(start_term_dir) < -0.15:
+			return empty
+
+	var first_bad := pts.size()
+	for i in range(pts.size()):
+		var e := elevs[i] if i < elevs.size() else 0.0
+		if level.is_point_blocked(pts[i], e, 10.0) or _is_point_turn_invalid(pts, i, MIN_TURN_RADIUS):
+			first_bad = i
+			break
+
+	if first_bad >= pts.size() or first_bad <= 3:
+		return empty
+
+	var cut_idx := maxi(2, first_bad - 2)
+	var pre_pts := PackedVector2Array()
+	var pre_elevs := PackedFloat32Array()
+	for i in range(cut_idx + 1):
+		pre_pts.append(pts[i])
+		pre_elevs.append(elevs[i] if i < elevs.size() else 0.0)
+
+	if _polyline_length(pre_pts) < 36.0:
+		return empty
+
+	var check := _validate_polyline(pre_pts, pre_elevs, level, start_term_dir, Vector2.ZERO)
+	if not bool(check["valid"]):
+		return empty
+
+	return {
+		"found": true,
+		"points": pre_pts,
+		"elevations": pre_elevs,
 	}
 
 
@@ -532,7 +686,8 @@ static func _build_water_aware_span_elevations(
 
 	var cum := _cumulative_lengths(span_pts)
 	var total := maxf(cum[-1], 0.001)
-	var ramp := minf(RAMP_LENGTH, total * 0.45)
+	var tier_delta := maxf(1.0, absf(eb - ea))
+	var ramp := minf(RAMP_LENGTH * tier_delta, total * 0.72)
 
 	var water_start := -1.0
 	var water_end := -1.0
@@ -593,14 +748,16 @@ static func _apply_freehand_ramps(cum: PackedFloat32Array, elevs: PackedFloat32A
 			var s_trans := cum[i]
 			var from_e := prev_tier
 			var to_e := tiers[i]
+			var tier_delta := maxf(1.0, absf(to_e - from_e))
+			var r_len := RAMP_LENGTH * tier_delta
 			var r_start := s_trans
 			var r_end := s_trans
 			if to_e > from_e:
 				r_end = s_trans
-				r_start = maxf(0.0, s_trans - RAMP_LENGTH)
+				r_start = maxf(0.0, s_trans - r_len)
 			else:
 				r_start = s_trans
-				r_end = minf(total, s_trans + RAMP_LENGTH)
+				r_end = minf(total, s_trans + r_len)
 			ramps.append({
 				"start": r_start,
 				"end": r_end,

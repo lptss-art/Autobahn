@@ -67,12 +67,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event is InputEventMouseMotion:
-		mouse_pos = get_global_mouse_position()
+		mouse_pos = get_canvas_transform().affine_inverse() * event.position
 		_handle_mouse_motion()
 		return
 
 	if event is InputEventMouseButton:
-		mouse_pos = get_global_mouse_position()
+		mouse_pos = get_canvas_transform().affine_inverse() * event.position
 		_handle_mouse_button(event)
 
 
@@ -81,6 +81,8 @@ func _handle_key(event: InputEventKey) -> void:
 	if ctrl and event.keycode == KEY_Z:
 		if event.shift_pressed:
 			_on_redo()
+		elif draw_phase == DrawPhase.SNAP_CHAIN:
+			_pop_snap_waypoint()
 		else:
 			_on_undo()
 		return
@@ -104,6 +106,9 @@ func _handle_key(event: InputEventKey) -> void:
 				_on_play_toggle()
 			else:
 				_on_pause_toggle()
+		KEY_BACKSPACE:
+			if draw_phase == DrawPhase.SNAP_CHAIN:
+				_pop_snap_waypoint()
 		KEY_ENTER, KEY_KP_ENTER:
 			if draw_phase == DrawPhase.SNAP_CHAIN:
 				_commit_snap_chain()
@@ -150,10 +155,14 @@ func _handle_mouse_motion() -> void:
 	elif draw_phase == DrawPhase.SNAP_CHAIN:
 		var preview_pts := snap_waypoints.duplicate()
 		var preview_elevs := snap_elevs.duplicate()
-		var end_pos: Vector2 = snap_target["pos"] if bool(snap_target.get("snapped", false)) else mouse_pos
+		var is_snapped := bool(snap_target.get("snapped", false))
+		var end_pos: Vector2 = snap_target["pos"] if is_snapped else mouse_pos
 		var end_elev := float(target_elevation)
-		if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "out":
-			end_elev = 0.0
+		if is_snapped:
+			if str(snap_target.get("terminal_type", "")) == "out":
+				end_elev = 0.0
+			elif str(snap_target.get("terminal_type", "")) == "":
+				end_elev = float(snap_target["elevation"])
 		if preview_pts.is_empty() or end_pos.distance_to(preview_pts[-1]) >= 8.0:
 			preview_pts.append(end_pos)
 			preview_elevs.append(end_elev)
@@ -204,13 +213,17 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 
 		press_pos = mouse_pos
 		snap_target = PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
-		var start_pos: Vector2 = snap_target["pos"] if bool(snap_target.get("snapped", false)) else mouse_pos
+		var start_snapped := bool(snap_target.get("snapped", false))
+		var start_pos: Vector2 = snap_target["pos"] if start_snapped else mouse_pos
 		var start_elev := float(target_elevation)
-		if bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "in":
-			start_elev = 0.0
+		if start_snapped:
+			if str(snap_target.get("terminal_type", "")) == "in":
+				start_elev = 0.0
+			elif str(snap_target.get("terminal_type", "")) == "":
+				start_elev = float(snap_target["elevation"])
 
 		if draw_phase != DrawPhase.SNAP_CHAIN:
-			start_term_dir = snap_target.get("terminal_dir", Vector2.ZERO) if (bool(snap_target.get("snapped", false)) and str(snap_target.get("terminal_type", "")) == "in") else Vector2.ZERO
+			start_term_dir = snap_target.get("terminal_dir", Vector2.ZERO) if (start_snapped and str(snap_target.get("terminal_type", "")) == "in") else Vector2.ZERO
 			draw_phase = DrawPhase.PENDING_PRESS
 			raw_pts = PackedVector2Array([start_pos])
 			raw_elevs = PackedFloat32Array([start_elev])
@@ -218,12 +231,16 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 	else:
 		if draw_phase == DrawPhase.FREEHAND:
 			var end_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
-			var end_pos: Vector2 = end_snap["pos"] if bool(end_snap.get("snapped", false)) else mouse_pos
+			var end_snapped := bool(end_snap.get("snapped", false))
+			var end_pos: Vector2 = end_snap["pos"] if end_snapped else mouse_pos
 			var end_elev := float(target_elevation)
 			var end_dir := Vector2.ZERO
-			if bool(end_snap.get("snapped", false)) and str(end_snap.get("terminal_type", "")) == "out":
-				end_elev = 0.0
-				end_dir = end_snap.get("terminal_dir", Vector2.ZERO)
+			if end_snapped:
+				if str(end_snap.get("terminal_type", "")) == "out":
+					end_elev = 0.0
+					end_dir = end_snap.get("terminal_dir", Vector2.ZERO)
+				elif str(end_snap.get("terminal_type", "")) == "":
+					end_elev = float(end_snap["elevation"])
 			raw_pts.append(end_pos)
 			raw_elevs.append(end_elev)
 
@@ -231,7 +248,13 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			if bool(res["valid"]):
 				_commit_new_stroke(res["points"], res["elevations"])
 			else:
-				hud.show_hint(str(res["reason"]))
+				var p_pts: PackedVector2Array = res.get("valid_prefix_points", PackedVector2Array())
+				var p_elevs: PackedFloat32Array = res.get("valid_prefix_elevations", PackedFloat32Array())
+				if p_pts.size() >= 2:
+					_commit_new_stroke(p_pts, p_elevs)
+					hud.show_hint("Tracé posé jusqu'au point bloquant (%s) — continue ou Ctrl+Z" % str(res["reason"]))
+				else:
+					hud.show_hint(str(res["reason"]))
 			_cancel_drawing()
 		elif draw_phase == DrawPhase.PENDING_PRESS:
 			# Short click -> start snap-point chain
@@ -242,24 +265,38 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			snap_elevs = PackedFloat32Array([elev])
 			preview = {}
 		elif draw_phase == DrawPhase.SNAP_CHAIN:
-			# Subsequent short click in snap-point chain
+			# Subsequent short click in snap-point chain (non-destructive if invalid!)
 			var click_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
-			var pt: Vector2 = click_snap["pos"] if bool(click_snap.get("snapped", false)) else mouse_pos
-			var elev := float(target_elevation)
 			var snapped_to_target := bool(click_snap.get("snapped", false))
+			var pt: Vector2 = click_snap["pos"] if snapped_to_target else mouse_pos
+			var elev := float(target_elevation)
 			var end_dir := Vector2.ZERO
-			if snapped_to_target and str(click_snap.get("terminal_type", "")) == "out":
-				elev = 0.0
-				end_dir = click_snap.get("terminal_dir", Vector2.ZERO)
+			if snapped_to_target:
+				if str(click_snap.get("terminal_type", "")) == "out":
+					elev = 0.0
+					end_dir = click_snap.get("terminal_dir", Vector2.ZERO)
+				elif str(click_snap.get("terminal_type", "")) == "":
+					elev = float(click_snap["elevation"])
 
 			if snap_waypoints.is_empty() or pt.distance_to(snap_waypoints[-1]) >= 8.0:
-				snap_waypoints.append(pt)
-				snap_elevs.append(elev)
-				# Auto-finish when clicking onto an OUT terminal or existing road after >= 1 prior point
-				if snapped_to_target and str(click_snap.get("terminal_type", "")) != "in" and snap_waypoints.size() >= 2:
-					_commit_snap_chain(end_dir)
+				var cand_pts := snap_waypoints.duplicate()
+				var cand_elevs := snap_elevs.duplicate()
+				cand_pts.append(pt)
+				cand_elevs.append(elev)
+				var test_res := PathRouter.build_snap_stroke(cand_pts, cand_elevs, level, start_term_dir, end_dir)
+				if not bool(test_res["valid"]):
+					preview = test_res
+					hud.show_hint(str(test_res["reason"]))
+					_sync_views()
 					return
-				preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir, end_dir)
+
+				if snapped_to_target and str(click_snap.get("terminal_type", "")) != "in" and cand_pts.size() >= 2:
+					_commit_new_stroke(test_res["points"], test_res["elevations"])
+					_cancel_drawing()
+					return
+				snap_waypoints = cand_pts
+				snap_elevs = cand_elevs
+				preview = test_res
 
 	_sync_views()
 
@@ -269,9 +306,26 @@ func _commit_snap_chain(end_dir: Vector2 = Vector2.ZERO) -> void:
 		var res := PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir, end_dir)
 		if bool(res["valid"]):
 			_commit_new_stroke(res["points"], res["elevations"])
+			_cancel_drawing()
 		else:
+			preview = res
 			hud.show_hint(str(res["reason"]))
-	_cancel_drawing()
+			_sync_views()
+	else:
+		_cancel_drawing()
+
+
+func _pop_snap_waypoint() -> void:
+	if snap_waypoints.size() <= 1:
+		_cancel_drawing()
+		return
+	snap_waypoints.resize(snap_waypoints.size() - 1)
+	snap_elevs.resize(snap_elevs.size() - 1)
+	if snap_waypoints.size() >= 2:
+		preview = PathRouter.build_snap_stroke(snap_waypoints, snap_elevs, level, start_term_dir)
+	else:
+		preview = {}
+	_sync_views()
 
 
 func _cancel_drawing() -> void:

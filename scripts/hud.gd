@@ -136,15 +136,15 @@ func _build_ui() -> void:
 	_btn_draw.pressed.connect(func(): tool_selected.emit("draw"))
 	bot_box.add_child(_btn_draw)
 
-	_btn_elev0 = _make_btn("Sol (1)", true)
+	_btn_elev0 = _make_btn("Sol (1)", true, Color("#334155"))
 	_btn_elev0.pressed.connect(func(): elevation_selected.emit(0))
 	bot_box.add_child(_btn_elev0)
 
-	_btn_elev1 = _make_btn("Pont 1 (2)", true)
+	_btn_elev1 = _make_btn("Pont 1 (2)", true, Color("#0284C7"))
 	_btn_elev1.pressed.connect(func(): elevation_selected.emit(1))
 	bot_box.add_child(_btn_elev1)
 
-	_btn_elev2 = _make_btn("Pont 2 (3)", true)
+	_btn_elev2 = _make_btn("Pont 2 (3)", true, Color("#7C3AED"))
 	_btn_elev2.pressed.connect(func(): elevation_selected.emit(2))
 	bot_box.add_child(_btn_elev2)
 
@@ -282,7 +282,7 @@ func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete
 	_btn_spd4.set_pressed_no_signal(is_equal_approx(speed_mult, 4.0))
 
 	if editing:
-		_status_label.text = "Glisser = libre | Clic = point courbe | Molette = pont"
+		_status_label.text = "Glisser = libre | Clic = point | Backspace = reculer | Molette = pont"
 		_status_label.add_theme_color_override("font_color", Color("#0F766E"))
 	elif sim.state == TrafficSim.State.RUNNING:
 		var dur := sim.level.sim_duration if sim.level != null else 22.0
