@@ -1,17 +1,17 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://j82ad3e5emdt"]
 
-[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
-[ext_resource type="Script" path="res://scripts/world_renderer.gd" id="2_renderer"]
-[ext_resource type="Script" path="res://scripts/hud.gd" id="3_hud"]
+[ext_resource type="Script" uid="uid://bihgnybfqpnyh" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" uid="uid://c875ckeulxkae" path="res://scripts/world_renderer.gd" id="2_renderer"]
+[ext_resource type="Script" uid="uid://cbw42sqfiq110" path="res://scripts/hud.gd" id="3_hud"]
 
-[node name="Main" type="Node2D"]
+[node name="Main" type="Node2D" unique_id=980905846]
 script = ExtResource("1_main")
 
-[node name="Camera2D" type="Camera2D" parent="."]
+[node name="Camera2D" type="Camera2D" parent="." unique_id=1670218200]
 position = Vector2(640, 360)
 
-[node name="WorldRenderer" type="Node2D" parent="."]
+[node name="WorldRenderer" type="Node2D" parent="." unique_id=1400920959]
 script = ExtResource("2_renderer")
 
-[node name="HUD" type="CanvasLayer" parent="."]
+[node name="HUD" type="CanvasLayer" parent="." unique_id=482381611]
 script = ExtResource("3_hud")
