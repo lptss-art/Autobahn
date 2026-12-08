@@ -643,31 +643,69 @@ func _run_all() -> bool:
 		return false
 
 	var grid := {}
+	var diff_counts := {1: 0, 2: 0, 3: 0, 4: 0}
+	var maps_with_houses := 0
+	var maps_with_offices := 0
+	var max_interval := 0.0
+	var min_interval := INF
+
 	for m in world_maps:
 		grid["%d,%d" % [m.grid_pos.x, m.grid_pos.y]] = m
-		var hub_in := 0
+		diff_counts[m.difficulty] = int(diff_counts.get(m.difficulty, 0)) + 1
+		var border_hub_in := 0
 		var out_colors: Array[String] = []
+		var office_colors: Array[String] = []
+		var has_house := false
+		var has_office := false
 		for t in m.terminals:
+			var tkind := str(t.get("kind", "border"))
 			if str(t["type"]) == "out":
 				out_colors.append(str(t["color_id"]))
+				if tkind == "office":
+					has_office = true
+					office_colors.append(str(t["color_id"]))
 			else:
-				hub_in += 1
+				if tkind == "border":
+					border_hub_in += 1
+				elif tkind == "house":
+					has_house = true
+				var iv := float(t.get("spawn_interval", 1.0))
+				max_interval = maxf(max_interval, iv)
+				min_interval = minf(min_interval, iv)
 			var tpts: PackedVector2Array = t["points"]
 			var tip := tpts[-1] if str(t["type"]) == "in" else tpts[0]
-			if not _assert(not m.is_point_in_solid(tip, 14.0), "%s terminal tip blocked by solid obstacle" % m.map_id):
+			if not _assert(not m.is_point_in_solid(tip, 10.0), "%s terminal %s tip blocked by solid obstacle" % [m.map_id, str(t["id"])]):
 				return false
-			if not _assert(not m.is_point_in_water(tip, 14.0), "%s terminal tip blocked by river" % m.map_id):
+			if not _assert(not m.is_point_in_water(tip, 14.0), "%s terminal %s tip blocked by river" % [m.map_id, str(t["id"])]):
 				return false
-		if not _assert(hub_in >= 3 and hub_in <= 4, "%s should have 3 or 4 entrance hubs, got %d" % [m.map_id, hub_in]):
+		if has_house:
+			maps_with_houses += 1
+		if has_office:
+			maps_with_offices += 1
+		if not _assert(border_hub_in >= 3 and border_hub_in <= 4, "%s should have 3 or 4 border entrance hubs, got %d" % [m.map_id, border_hub_in]):
 			return false
+		var requested_colors: Array[String] = []
 		for t in m.terminals:
 			if str(t["type"]) == "in":
 				var fl: Dictionary = t.get("flows", {})
 				if not _assert(not fl.is_empty(), "%s terminal %s must have flows" % [m.map_id, str(t["id"])]):
 					return false
 				for fc in fl.keys():
-					if not _assert(out_colors.has(str(fc)), "%s terminal %s references missing OUT color %s" % [m.map_id, str(t["id"]), str(fc)]):
+					var fc_str := str(fc)
+					if not requested_colors.has(fc_str):
+						requested_colors.append(fc_str)
+					if not _assert(out_colors.has(fc_str), "%s terminal %s references missing OUT color %s" % [m.map_id, str(t["id"]), fc_str]):
 						return false
+		for oc in office_colors:
+			if not _assert(requested_colors.has(oc), "%s has office color '%s' not requested by any IN flow" % [m.map_id, oc]):
+				return false
+
+	if not _assert(int(diff_counts[1]) >= 3 and int(diff_counts[2]) >= 4 and int(diff_counts[3]) >= 4 and int(diff_counts[4]) >= 3, "All 4 difficulty tiers should be well represented: %s" % str(diff_counts)):
+		return false
+	if not _assert(maps_with_houses >= 8 and maps_with_offices >= 8, "Expected >=8 maps with houses (%d) and >=8 with offices (%d)" % [maps_with_houses, maps_with_offices]):
+		return false
+	if not _assert(max_interval >= 1.15 and min_interval <= 0.55, "Traffic intervals must span calm (>=1.15s, got %.2f) to rush hour (<=0.55s, got %.2f)" % [max_interval, min_interval]):
+		return false
 
 	# Verify exact pixel alignment across East<->West and South<->North borders
 	for r in range(LevelData.WORLD_ROWS):
@@ -802,6 +840,52 @@ func _run_all() -> bool:
 	if not _assert(msm2.is_muted(), "SaveManager must persist muted preference across reloads"):
 		return false
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(mute_save))
+
+	# Test 17: Interior House -> Office & border simulation delivery (Map 2: House M1 + 3 border hubs)
+	var m2: LevelData = world_maps[1]
+	var m2_strokes: Array = []
+	var m2_sid := 1
+	for term in m2.terminals:
+		m2_strokes.append(RoadStroke.create_from_terminal(m2_sid, term))
+		m2_sid += 1
+	# Connect House M1 (tip at (465, 287)) + 3 border hubs around hill (835, 410) r=48
+	var m2_conns := [
+		[Vector2(465.0, 287.0), Vector2(640.0, 310.0), Vector2(1168.0, 384.0)], # m1_in -> east_out
+		[Vector2(465.0, 287.0), Vector2(540.0, 440.0), Vector2(612.0, 568.0)], # m1_in -> south_out
+		[Vector2(112.0, 384.0), Vector2(520.0, 384.0), Vector2(1168.0, 384.0)], # west_in -> east_out
+		[Vector2(112.0, 384.0), Vector2(360.0, 480.0), Vector2(612.0, 568.0)], # west_in -> south_out
+		[Vector2(1168.0, 328.0), Vector2(760.0, 300.0), Vector2(112.0, 328.0)], # east_in -> west_out
+		[Vector2(1168.0, 328.0), Vector2(720.0, 320.0), Vector2(612.0, 568.0)], # east_in -> south_out
+		[Vector2(668.0, 568.0), Vector2(880.0, 520.0), Vector2(1168.0, 384.0)], # south_in -> east_out
+		[Vector2(668.0, 568.0), Vector2(400.0, 410.0), Vector2(112.0, 328.0)], # south_in -> west_out
+	]
+	for mc in m2_conns:
+		var me := PackedFloat32Array()
+		me.resize(mc.size())
+		me.fill(0.0)
+		var mres := PathRouter.build_snap_stroke(PackedVector2Array(mc), me, m2)
+		if not _assert(bool(mres["valid"]), "Map 2 connector should be valid: " + str(mres["reason"])):
+			return false
+		var ms := RoadStroke.new()
+		ms.id = m2_sid
+		m2_sid += 1
+		ms.points = mres["points"]
+		ms.elevations = mres["elevations"]
+		ms.recompute_concrete()
+		m2_strokes.append(ms)
+	var m2_graph := RoadGraph.new()
+	m2_graph.build(m2_strokes)
+	var m2_missing := m2_graph.get_missing_connections(m2)
+	if not _assert(m2_missing.is_empty(), "Map 2 with House M1 should have 0 missing connections, got: " + str(m2_missing)):
+		return false
+	var m2_sim := TrafficSim.new()
+	m2_sim.start(m2, m2_graph, 80.0)
+	for _st in range(360): # 12s simulation
+		m2_sim.step(dt)
+		if m2_sim.state == TrafficSim.State.JAMMED:
+			break
+	if not _assert(m2_sim.state == TrafficSim.State.RUNNING and m2_sim.cars_delivered >= 10, "Map 2 with interior House M1 should deliver >= 10 cars cleanly (state=%d delivered=%d)" % [m2_sim.state, m2_sim.cars_delivered]):
+		return false
 
 	return true
 

@@ -96,6 +96,8 @@ func _draw_rivers() -> void:
 
 func _draw_solid_obstacles() -> void:
 	for obs in level.solid_obstacles:
+		if str(obs.get("kind", "solid")) == "building":
+			continue
 		var c: Vector2 = obs["center"]
 		var r: float = float(obs["radius"])
 
@@ -400,7 +402,22 @@ func _draw_terminal_stub_markings() -> void:
 
 
 func _draw_terminal_border_badges() -> void:
+	var drawn_buildings: Array[String] = []
 	for term in level.terminals:
+		var kind := str(term.get("kind", "border"))
+		if kind == "house" or kind == "office":
+			var bpos := Vector2(term.get("building_pos", Vector2.ZERO))
+			var bkey := "%d_%d" % [roundi(bpos.x), roundi(bpos.y)]
+			var first_for_building := not drawn_buildings.has(bkey)
+			if first_for_building:
+				drawn_buildings.append(bkey)
+				_draw_interior_building(term)
+			if str(term["type"]) == "in":
+				var flows: Dictionary = term.get("flows", {})
+				if not flows.is_empty():
+					_draw_flow_bar(bpos + Vector2(-22.0, 26.0), 44.0, 9.0, flows)
+			continue
+
 		var pts: PackedVector2Array = term["points"]
 		var col := level.get_color(str(term["color_id"]))
 		var is_in := (str(term["type"]) == "in")
@@ -437,14 +454,63 @@ func _draw_terminal_border_badges() -> void:
 					var y_off := 18.0 if outer.x < 640.0 else -(18.0 + bar_h)
 					var x_start := tip.x - bar_w - 8.0 if outer.x < 640.0 else tip.x + 8.0
 					bar_pos = Vector2(x_start, outer.y + y_off)
-				var x_cur := bar_pos.x
-				for fk in flows.keys():
-					var w := float(flows[fk])
-					var seg_w := bar_w * w
-					var fcol := level.get_color(str(fk))
-					draw_rect(Rect2(Vector2(x_cur, bar_pos.y), Vector2(seg_w, bar_h)), fcol, true)
-					x_cur += seg_w
-				draw_rect(Rect2(bar_pos, Vector2(bar_w, bar_h)), ROAD_OUTLINE, false, 1.8)
+				_draw_flow_bar(bar_pos, bar_w, bar_h, flows)
+
+
+func _draw_flow_bar(bar_pos: Vector2, bar_w: float, bar_h: float, flows: Dictionary) -> void:
+	var x_cur := bar_pos.x
+	for fk in flows.keys():
+		var w := float(flows[fk])
+		var seg_w := bar_w * w
+		var fcol := level.get_color(str(fk))
+		draw_rect(Rect2(Vector2(x_cur, bar_pos.y), Vector2(seg_w, bar_h)), fcol, true)
+		x_cur += seg_w
+	draw_rect(Rect2(bar_pos, Vector2(bar_w, bar_h)), ROAD_OUTLINE, false, 1.8)
+
+
+func _draw_interior_building(term: Dictionary) -> void:
+	var bpos := Vector2(term.get("building_pos", Vector2.ZERO))
+	var kind := str(term.get("kind", "house"))
+	var col := level.get_color(str(term["color_id"]))
+	var label := str(term.get("label", ""))
+	var font := ThemeDB.fallback_font
+
+	if kind == "house":
+		# Soft lawn pad + cozy cottage
+		draw_circle(bpos + Vector2(0.0, 2.0), 22.0, Color("#D8E8C8"))
+		draw_arc(bpos + Vector2(0.0, 2.0), 22.0, 0.0, TAU, 20, Color("#88B372"), 1.6, true)
+		var wall := Rect2(bpos + Vector2(-14.0, -8.0), Vector2(28.0, 20.0))
+		draw_rect(wall, Color("#FFF7E6"), true)
+		draw_rect(wall, ROAD_OUTLINE, false, 2.2)
+		var roof := PackedVector2Array([
+			bpos + Vector2(-18.0, -7.0),
+			bpos + Vector2(0.0, -23.0),
+			bpos + Vector2(18.0, -7.0),
+		])
+		draw_colored_polygon(roof, Color("#D97757"))
+		draw_polyline(PackedVector2Array([roof[0], roof[1], roof[2], roof[0]]), ROAD_OUTLINE, 2.2, true)
+		draw_rect(Rect2(bpos + Vector2(-4.0, 2.0), Vector2(8.0, 10.0)), Color("#7C4D34"), true)
+		draw_rect(Rect2(bpos + Vector2(5.5, -4.0), Vector2(5.5, 5.5)), Color("#BAE6FD"), true)
+		var tag := Rect2(bpos + Vector2(-13.0, -34.0), Vector2(26.0, 14.0))
+		draw_rect(tag, Color("#FFFDF7"), true)
+		draw_rect(tag, ROAD_OUTLINE, false, 1.4)
+		draw_string(font, tag.position + Vector2(4.0, 11.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#7C2D12"))
+	else:
+		# Enterprise / Factory / Port block
+		draw_circle(bpos + Vector2(2.0, 3.0), 25.0, Color(0.12, 0.14, 0.20, 0.14))
+		var body := Rect2(bpos + Vector2(-19.0, -16.0), Vector2(38.0, 32.0))
+		draw_rect(body, Color("#F8FAFC"), true)
+		draw_rect(body, ROAD_OUTLINE, false, 2.4)
+		var band := Rect2(bpos + Vector2(-19.0, -16.0), Vector2(38.0, 11.0))
+		draw_rect(band, col, true)
+		draw_rect(band, ROAD_OUTLINE, false, 2.0)
+		for wx in [-12.0, -2.5, 7.0]:
+			for wy in [-1.0, 7.0]:
+				draw_rect(Rect2(bpos + Vector2(wx, wy), Vector2(5.5, 5.0)), Color("#CBD5E1"), true)
+		var badge_c := bpos + Vector2(0.0, -24.0)
+		draw_circle(badge_c, 11.5, col)
+		draw_arc(badge_c, 11.5, 0.0, TAU, 16, ROAD_OUTLINE, 2.0, true)
+		draw_string(font, badge_c + Vector2(-7.5, 4.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
 
 
 func _draw_flow_arrows() -> void:
@@ -475,9 +541,10 @@ func _draw_flow_arrows() -> void:
 			var col := level.get_color(target_color)
 
 			var chord := out_tip - in_tip
+			var chord_scale := clampf(chord.length() / 320.0, 0.25, 1.0)
 			var perp := Vector2(-chord.y, chord.x).normalized()
 			var curve_sign := -1.0 if (flow_idx % 2 == 0) else 1.0
-			var ctrl := in_tip.lerp(out_tip, 0.5) + in_dir * 75.0 + perp * (48.0 * curve_sign)
+			var ctrl := in_tip.lerp(out_tip, 0.5) + in_dir * (75.0 * chord_scale) + perp * (48.0 * chord_scale * curve_sign)
 
 			var curve_pts := PackedVector2Array()
 			var steps := 24

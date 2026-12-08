@@ -124,12 +124,13 @@ func _draw_header() -> void:
 		var rec := save_manager.get_map_record(hlvl.map_id) if save_manager != null else {}
 		var best := int(rec.get("best_score", 0))
 		var stars := int(rec.get("best_stars", 0))
+		var diff_tag := hlvl.get_difficulty_label()
 		if bool(rec.get("completed", false)):
 			var s_str := "★".repeat(stars)
-			mid_text = "%s  |  Record : %d %s" % [hlvl.level_name, best, s_str]
+			mid_text = "%s [%s]  |  %d %s" % [hlvl.level_name, diff_tag, best, s_str]
 			mid_col = Color("#15803D")
 		else:
-			mid_text = "%s  |  Non validée" % hlvl.level_name
+			mid_text = "%s [%s]  |  %s" % [hlvl.level_name, diff_tag, hlvl.archetype_hint]
 			mid_col = Color("#0F766E")
 	draw_string(font, Vector2(440.0, 36.0), mid_text, HORIZONTAL_ALIGNMENT_LEFT, 470, 14, mid_col)
 
@@ -181,13 +182,16 @@ func _draw_tile(idx: int, lvl: LevelData, rect: Rect2) -> void:
 
 	# 2. Solid villages/hills
 	for obs in lvl.solid_obstacles:
+		if str(obs.get("kind", "solid")) == "building":
+			continue
 		var c := _map_pt(obs["center"], lvl.play_rect, rect)
 		var r := maxf(5.5, float(obs["radius"]) * scale_avg)
 		draw_circle(c, r, WorldRenderer.HILL_FILL)
 		draw_arc(c, r, 0.0, TAU, 16, WorldRenderer.HILL_OUTLINE, 1.5, true)
 		draw_rect(Rect2(c - Vector2(3.5, 2.5), Vector2(7.0, 5.5)), Color("#E07A5F"), true)
 
-	# 3. Fixed corridor stubs right to the border seam so adjacent tiles visibly touch
+	# 3. Fixed corridor stubs + interior Houses & Offices
+	var drawn_world_pois: Array[String] = []
 	for term in lvl.terminals:
 		var pts: PackedVector2Array = term["points"]
 		var p0 := _map_pt(pts[0], lvl.play_rect, rect)
@@ -195,6 +199,23 @@ func _draw_tile(idx: int, lvl: LevelData, rect: Rect2) -> void:
 		var tcol := lvl.get_color(str(term["color_id"]))
 		draw_line(p0, p1, WorldRenderer.ROAD_OUTLINE, 5.4, true)
 		draw_line(p0, p1, tcol.lerp(WorldRenderer.ROAD_FILL, 0.35), 3.2, true)
+
+		var tkind := str(term.get("kind", "border"))
+		if tkind == "house" or tkind == "office":
+			var bpos := Vector2(term.get("building_pos", Vector2.ZERO))
+			var bkey := "%d_%d" % [roundi(bpos.x), roundi(bpos.y)]
+			if drawn_world_pois.has(bkey):
+				continue
+			drawn_world_pois.append(bkey)
+			var mp := _map_pt(bpos, lvl.play_rect, rect)
+			if tkind == "house":
+				var hrect := Rect2(mp - Vector2(4.0, 4.0), Vector2(8.0, 8.0))
+				draw_rect(hrect, Color("#D97757"), true)
+				draw_rect(hrect, WorldRenderer.ROAD_OUTLINE, false, 1.2)
+			else:
+				var orect := Rect2(mp - Vector2(5.5, 5.5), Vector2(11.0, 11.0))
+				draw_rect(orect, tcol, true)
+				draw_rect(orect, WorldRenderer.ROAD_OUTLINE, false, 1.4)
 
 	# 4. Player's saved roads on this tile (sorted by elevation band)
 	if not tile_strokes.is_empty():
@@ -247,6 +268,14 @@ func _draw_tile(idx: int, lvl: LevelData, rect: Rect2) -> void:
 	draw_rect(badge_rect, pill_bg, true)
 	draw_rect(badge_rect, pill_border, false, 1.4)
 	draw_string(font, badge_rect.position + Vector2(6.0, 14.5), label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, txt_col)
+
+	# Difficulty indicator dots at bottom-right corner
+	var diff := clampi(lvl.difficulty, 1, 4)
+	var dot_colors := [Color("#22C55E"), Color("#0EA5E9"), Color("#F59E0B"), Color("#EF4444")]
+	var dot_col: Color = dot_colors[diff - 1]
+	for d_i in range(diff):
+		var dot_p := rect.end - Vector2(10.0 + float(d_i) * 6.5, 10.0)
+		draw_circle(dot_p, 2.4, dot_col)
 
 
 func _map_pt(p: Vector2, level_rect: Rect2, tile_rect: Rect2) -> Vector2:

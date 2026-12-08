@@ -115,7 +115,7 @@ func _open_map(idx: int) -> void:
 		next_stroke_id = 100
 		hud.set_best_score(0, 0)
 
-	hud.set_title(level.level_name)
+	hud.set_title(level.level_name, level.get_difficulty_label())
 	_refresh_network_diagnostics()
 	_sync_views()
 

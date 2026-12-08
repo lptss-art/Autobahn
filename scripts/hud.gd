@@ -270,9 +270,12 @@ func _build_ui() -> void:
 	btn_row.add_child(btn_result_maps)
 
 
-func set_title(level_name: String) -> void:
+func set_title(level_name: String, diff_label: String = "") -> void:
 	if is_instance_valid(_title_label):
-		_title_label.text = level_name
+		if diff_label.is_empty():
+			_title_label.text = level_name
+		else:
+			_title_label.text = "%s [%s]" % [level_name, diff_label]
 
 
 func set_best_score(best_score: int, best_stars: int) -> void:

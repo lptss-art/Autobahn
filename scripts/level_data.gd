@@ -9,6 +9,9 @@ var map_index: int = 1
 var grid_pos: Vector2i = Vector2i(0, 0)
 var subtitle: String = "Le Village & La Rivière"
 
+var difficulty: int = 2 # 1=Calme, 2=Modere, 3=Difficile, 4=Heure de pointe
+var archetype_hint: String = "Échangeur classique"
+
 var level_name: String = "Niveau 1 — Le Village & La Rivière"
 var zone_complexity: float = 120.0
 var play_rect: Rect2 = Rect2(36.0, 56.0, 1208.0, 588.0)
@@ -25,6 +28,8 @@ static func create_level_1() -> LevelData:
 	lvl.map_index = 1
 	lvl.grid_pos = Vector2i(0, 0)
 	lvl.subtitle = "Le Village & La Rivière"
+	lvl.difficulty = 2
+	lvl.archetype_hint = "Échangeur classique"
 	lvl.level_name = "Carte 1 — Le Village & La Rivière"
 	lvl.zone_complexity = 120.0
 	lvl.play_rect = Rect2(36.0, 56.0, 1208.0, 588.0)
@@ -35,11 +40,16 @@ static func create_level_1() -> LevelData:
 		"blue": Color("#3B82F6"),
 		"green": Color("#2EA866"),
 		"orange": Color("#F59E0B"),
+		"purple": Color("#8B5CF6"),
+		"teal": Color("#0D9488"),
+		"pink": Color("#EC4899"),
+		"house": Color("#D97757"),
 	}
 
 	lvl.terminals = [
 		{
 			"id": "north_in",
+			"kind": "border",
 			"type": "in",
 			"color_id": "red",
 			"label": "N",
@@ -153,18 +163,40 @@ static func create_world_maps() -> Array[LevelData]:
 	]
 
 	var subtitles := [
-		"Le Village & La Rivière", "Le Carrefour du Bocage", "La Vallée des Collines", "Les Sources de l'Est", "Le Cap du Levant",
-		"Les Méandres Bleus", "Le Pont en Diagonale", "La Source Centrale", "La Double Courbe", "La Falaise Orientale",
-		"Le Plateau Ouest", "Le Grand Bac", "La Plaine des Canaux", "Le Nœud de Bois", "Les Deux Rives",
-		"La Porte du Sud-Ouest", "L'Estuaire du Sud", "Le Détroit Vert", "La Confluence", "L'Échangeur Final",
+		"Le Village & La Rivière", "La Trompette du Bocage", "Le Quartier des Lilas", "La Zone Industrielle", "Le Cap du Levant",
+		"L'Échangeur en Diamant", "Le Pont en Diagonale", "La Cité Jardin", "Le Demi-Trèfle", "La Vallée des Usines",
+		"Le Giratoire des Collines", "La Collectrice du Bac", "L'Échangeur en Trèfle", "Le Nœud de Bois", "La Corniche aux Bureaux",
+		"Le Lotissement Ouest", "L'Estuaire & Le Port", "Le Double Viaduc", "La Grande Confluence", "L'Échangeur Turbine Final",
+	]
+
+	var difficulties := [
+		2, 1, 2, 3, 1,
+		2, 3, 2, 3, 2,
+		1, 3, 4, 2, 3,
+		1, 4, 3, 4, 4,
+	]
+
+	var archetypes := [
+		"Échangeur classique", "Trompette (3 axes)", "Quartier résidentiel", "Usine & Poids lourds", "Sortie locale",
+		"Diamant urbain", "Pont biais sur rivière", "Périphérique & Maisons", "Parclo (Demi-trèfle)", "Vallée industrielle",
+		"Giratoire tranquille", "Voie collectrice", "Trèfle haute densité", "Nœud libre", "Corniche bidirectionnelle",
+		"Lotissement & Bureau", "Port & Double pont", "Viaducs croisés", "Confluence fluviale", "Turbine multi-flux",
 	]
 
 	var complexities := [
-		120.0, 110.0, 128.0, 134.0, 116.0,
-		132.0, 140.0, 126.0, 142.0, 122.0,
-		112.0, 138.0, 136.0, 130.0, 124.0,
-		118.0, 144.0, 135.0, 152.0, 138.0,
+		120.0, 112.0, 130.0, 140.0, 114.0,
+		132.0, 142.0, 134.0, 146.0, 136.0,
+		114.0, 144.0, 152.0, 130.0, 140.0,
+		120.0, 156.0, 146.0, 160.0, 165.0,
 	]
+
+	# Spawn interval per difficulty tier: Calme / Modéré / Difficile / Heure de pointe
+	var tier_intervals := {
+		1: 1.24,
+		2: 0.88,
+		3: 0.64,
+		4: 0.50,
+	}
 
 	var out_maps: Array[LevelData] = []
 	for r in range(WORLD_ROWS):
@@ -179,6 +211,8 @@ static func create_world_maps() -> Array[LevelData]:
 			lvl.map_index = idx
 			lvl.grid_pos = Vector2i(c, r)
 			lvl.subtitle = subtitles[idx - 1]
+			lvl.difficulty = int(difficulties[idx - 1])
+			lvl.archetype_hint = archetypes[idx - 1]
 			lvl.level_name = "Carte %d — %s" % [idx, lvl.subtitle]
 			lvl.zone_complexity = complexities[idx - 1]
 			lvl.play_rect = Rect2(36.0, 56.0, 1208.0, 588.0)
@@ -188,6 +222,10 @@ static func create_world_maps() -> Array[LevelData]:
 				"blue": Color("#3B82F6"),
 				"green": Color("#2EA866"),
 				"orange": Color("#F59E0B"),
+				"purple": Color("#8B5CF6"),
+				"teal": Color("#0D9488"),
+				"pink": Color("#EC4899"),
+				"house": Color("#D97757"),
 			}
 
 			var nx := float(h_seams[r][c])
@@ -206,65 +244,243 @@ static func create_world_maps() -> Array[LevelData]:
 				active_sides.append("west")
 
 			var side_color := {"north": "red", "east": "blue", "south": "green", "west": "orange"}
-			var active_colors: Array[String] = []
+			var border_colors: Array[String] = []
 			for sname in active_sides:
-				active_colors.append(side_color[sname])
+				border_colors.append(side_color[sname])
 
-			# Build terminals along each active side
-			var base_interval := lerpf(0.84, 0.62, clampf((lvl.zone_complexity - 110.0) / 42.0, 0.0, 1.0))
+			# Map-14 compatibility check: keep map_14 purely border-driven at its original pace
+			var base_interval := float(tier_intervals.get(lvl.difficulty, 0.85))
+			if idx == 14:
+				base_interval = 0.72
+
 			if nx > 0.0:
-				var f_n := _build_asymmetric_flows("red", active_colors, idx * 3 + 1)
+				var f_n := _build_asymmetric_flows("red", border_colors, idx * 3 + 1)
 				lvl.terminals.append({
-					"id": "north_in", "type": "in", "color_id": "red", "label": "N",
+					"id": "north_in", "kind": "border", "type": "in", "color_id": "red", "label": "N",
 					"spawn_interval": base_interval, "spawn_offset": 0.08, "flows": f_n,
 					"points": PackedVector2Array([Vector2(nx - 28.0, 56.0), Vector2(nx - 28.0, 132.0)]),
 				})
 				lvl.terminals.append({
-					"id": "north_out", "type": "out", "color_id": "red", "label": "N",
+					"id": "north_out", "kind": "border", "type": "out", "color_id": "red", "label": "N",
 					"points": PackedVector2Array([Vector2(nx + 28.0, 132.0), Vector2(nx + 28.0, 56.0)]),
 				})
 
 			if ey > 0.0:
-				var f_e := _build_asymmetric_flows("blue", active_colors, idx * 3 + 2)
+				var f_e := _build_asymmetric_flows("blue", border_colors, idx * 3 + 2)
 				lvl.terminals.append({
-					"id": "east_in", "type": "in", "color_id": "blue", "label": "E",
+					"id": "east_in", "kind": "border", "type": "in", "color_id": "blue", "label": "E",
 					"spawn_interval": base_interval + 0.08, "spawn_offset": 0.24, "flows": f_e,
 					"points": PackedVector2Array([Vector2(1244.0, ey - 28.0), Vector2(1168.0, ey - 28.0)]),
 				})
 				lvl.terminals.append({
-					"id": "east_out", "type": "out", "color_id": "blue", "label": "E",
+					"id": "east_out", "kind": "border", "type": "out", "color_id": "blue", "label": "E",
 					"points": PackedVector2Array([Vector2(1168.0, ey + 28.0), Vector2(1244.0, ey + 28.0)]),
 				})
 
 			if sx > 0.0:
-				var f_s := _build_asymmetric_flows("green", active_colors, idx * 3 + 3)
+				var f_s := _build_asymmetric_flows("green", border_colors, idx * 3 + 3)
 				lvl.terminals.append({
-					"id": "south_in", "type": "in", "color_id": "green", "label": "S",
+					"id": "south_in", "kind": "border", "type": "in", "color_id": "green", "label": "S",
 					"spawn_interval": base_interval + 0.04, "spawn_offset": 0.40, "flows": f_s,
 					"points": PackedVector2Array([Vector2(sx + 28.0, 644.0), Vector2(sx + 28.0, 568.0)]),
 				})
 				lvl.terminals.append({
-					"id": "south_out", "type": "out", "color_id": "green", "label": "S",
+					"id": "south_out", "kind": "border", "type": "out", "color_id": "green", "label": "S",
 					"points": PackedVector2Array([Vector2(sx - 28.0, 568.0), Vector2(sx - 28.0, 644.0)]),
 				})
 
 			if wy > 0.0:
-				var f_w := _build_asymmetric_flows("orange", active_colors, idx * 3 + 4)
+				var f_w := _build_asymmetric_flows("orange", border_colors, idx * 3 + 4)
 				lvl.terminals.append({
-					"id": "west_in", "type": "in", "color_id": "orange", "label": "O",
+					"id": "west_in", "kind": "border", "type": "in", "color_id": "orange", "label": "O",
 					"spawn_interval": base_interval + 0.12, "spawn_offset": 0.56, "flows": f_w,
 					"points": PackedVector2Array([Vector2(36.0, wy + 28.0), Vector2(112.0, wy + 28.0)]),
 				})
 				lvl.terminals.append({
-					"id": "west_out", "type": "out", "color_id": "orange", "label": "O",
+					"id": "west_out", "kind": "border", "type": "out", "color_id": "orange", "label": "O",
 					"points": PackedVector2Array([Vector2(112.0, wy - 28.0), Vector2(36.0, wy - 28.0)]),
 				})
 
 			lvl.rivers = _build_rivers_for_tile(c, r)
-			lvl.solid_obstacles = _build_obstacles_for_tile(c, r, lvl.rivers)
+			var interior_obs := _populate_interior_pois(lvl, idx, base_interval, border_colors)
+			lvl.solid_obstacles = _build_obstacles_for_tile(c, r, lvl.rivers, lvl.terminals)
+			for io in interior_obs:
+				lvl.solid_obstacles.append(io)
 			out_maps.append(lvl)
 
 	return out_maps
+
+
+static func _populate_interior_pois(
+	lvl: LevelData,
+	idx: int,
+	base_interval: float,
+	border_colors: Array[String]
+) -> Array[Dictionary]:
+	var b_obs: Array[Dictionary] = []
+	var b_colors := border_colors
+	match idx:
+		2:
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(465.0, 215.0), Vector2(0.0, 1.0), base_interval + 0.25, 0.35, {"blue": 0.55, "green": 0.45})
+		3:
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(365.0, 200.0), Vector2(1.0, 0.0), base_interval + 0.20, 0.20, {"green": 0.60, "blue": 0.40})
+			_add_house_poi(lvl, b_obs, "m2", "M2", Vector2(905.0, 465.0), Vector2(-1.0, 0.0), base_interval + 0.25, 0.55, {"red": 0.50, "orange": 0.50})
+		4:
+			_add_office_poi(lvl, b_obs, "u1", "U1", "purple", Vector2(930.0, 230.0), Vector2(-1.0, 0.3).normalized(), true, base_interval + 0.22, {"green": 0.55, "orange": 0.45})
+			_inject_flow_target(lvl, ["north_in", "west_in"], "purple", 0.30)
+		5:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "teal", Vector2(780.0, 440.0), Vector2(-0.8, -0.5).normalized(), false, 1.0, {})
+			_inject_flow_target(lvl, ["north_in", "west_in"], "teal", 0.35)
+		6:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "purple", Vector2(440.0, 455.0), Vector2(1.0, 0.0), false, 1.0, {})
+			_inject_flow_target(lvl, ["north_in", "south_in", "east_in"], "purple", 0.28)
+		7:
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(960.0, 195.0), Vector2(-0.7, 0.7).normalized(), base_interval + 0.18, 0.30, {"orange": 0.55, "green": 0.45})
+		8:
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(345.0, 200.0), Vector2(0.8, 0.6).normalized(), base_interval + 0.20, 0.15, {"blue": 0.50, "green": 0.50})
+			_add_house_poi(lvl, b_obs, "m2", "M2", Vector2(945.0, 210.0), Vector2(-0.8, 0.5).normalized(), base_interval + 0.22, 0.45, {"orange": 0.60, "red": 0.40})
+			_add_house_poi(lvl, b_obs, "m3", "M3", Vector2(990.0, 470.0), Vector2(-1.0, 0.0), base_interval + 0.28, 0.70, {"red": 0.55, "orange": 0.45})
+		9:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "purple", Vector2(945.0, 445.0), Vector2(-0.8, -0.4).normalized(), false, 1.0, {})
+			_add_office_poi(lvl, b_obs, "b2", "B2", "teal", Vector2(325.0, 210.0), Vector2(0.8, 0.5).normalized(), false, 1.0, {})
+			_inject_flow_target(lvl, ["north_in", "west_in"], "purple", 0.30)
+			_inject_flow_target(lvl, ["east_in", "south_in"], "teal", 0.30)
+		10:
+			_add_office_poi(lvl, b_obs, "u1", "U1", "purple", Vector2(885.0, 240.0), Vector2(-0.8, 0.5).normalized(), true, base_interval + 0.25, {"red": 0.50, "orange": 0.50})
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(300.0, 215.0), Vector2(0.8, 0.6).normalized(), base_interval + 0.25, 0.30, {"purple": 0.60, "green": 0.40})
+			_inject_flow_target(lvl, ["south_in", "west_in"], "purple", 0.30)
+		11:
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(320.0, 220.0), Vector2(1.0, 0.3).normalized(), base_interval + 0.20, 0.25, {"blue": 0.55, "green": 0.45})
+			_add_house_poi(lvl, b_obs, "m2", "M2", Vector2(880.0, 225.0), Vector2(-0.8, 0.6).normalized(), base_interval + 0.25, 0.65, {"red": 0.60, "green": 0.40})
+		12:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "teal", Vector2(970.0, 220.0), Vector2(-0.7, 0.7).normalized(), false, 1.0, {})
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(280.0, 495.0), Vector2(1.0, -0.3).normalized(), base_interval + 0.15, 0.40, {"teal": 0.65, "red": 0.35})
+			_inject_flow_target(lvl, ["north_in", "west_in", "south_in"], "teal", 0.28)
+		15:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "purple", Vector2(915.0, 235.0), Vector2(-1.0, 0.2).normalized(), true, base_interval + 0.20, {"orange": 0.50, "green": 0.50})
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(250.0, 215.0), Vector2(0.8, 0.5).normalized(), base_interval + 0.22, 0.45, {"purple": 0.55, "red": 0.45})
+			_inject_flow_target(lvl, ["north_in", "south_in"], "purple", 0.30)
+		16:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "teal", Vector2(945.0, 225.0), Vector2(-0.8, 0.6).normalized(), false, 1.0, {})
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(260.0, 195.0), Vector2(0.8, 0.5).normalized(), base_interval + 0.15, 0.15, {"teal": 0.60, "blue": 0.40})
+			_add_house_poi(lvl, b_obs, "m2", "M2", Vector2(315.0, 495.0), Vector2(0.9, -0.4).normalized(), base_interval + 0.20, 0.50, {"teal": 0.55, "red": 0.45})
+			_add_house_poi(lvl, b_obs, "m3", "M3", Vector2(915.0, 490.0), Vector2(-0.7, -0.6).normalized(), base_interval + 0.25, 0.75, {"orange": 0.55, "red": 0.45})
+			_inject_flow_target(lvl, ["west_in", "east_in"], "teal", 0.28)
+		17:
+			_add_office_poi(lvl, b_obs, "p1", "P1", "pink", Vector2(945.0, 485.0), Vector2(-0.8, -0.5).normalized(), true, base_interval + 0.14, {"red": 0.50, "orange": 0.50})
+			_inject_flow_target(lvl, ["west_in", "north_in", "south_in"], "pink", 0.30)
+		18:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "purple", Vector2(335.0, 210.0), Vector2(0.8, 0.6).normalized(), false, 1.0, {})
+			_add_office_poi(lvl, b_obs, "b2", "B2", "teal", Vector2(955.0, 490.0), Vector2(-0.9, -0.4).normalized(), false, 1.0, {})
+			_inject_flow_target(lvl, ["east_in", "south_in"], "purple", 0.30)
+			_inject_flow_target(lvl, ["north_in", "west_in"], "teal", 0.30)
+		19:
+			_add_office_poi(lvl, b_obs, "p1", "P1", "pink", Vector2(455.0, 210.0), Vector2(0.8, 0.5).normalized(), true, base_interval + 0.16, {"blue": 0.50, "green": 0.50})
+			_inject_flow_target(lvl, ["east_in", "south_in", "west_in"], "pink", 0.26)
+		20:
+			_add_office_poi(lvl, b_obs, "b1", "B1", "purple", Vector2(960.0, 195.0), Vector2(-0.8, 0.6).normalized(), false, 1.0, {})
+			_add_office_poi(lvl, b_obs, "b2", "B2", "teal", Vector2(940.0, 495.0), Vector2(-0.8, -0.6).normalized(), false, 1.0, {})
+			_add_house_poi(lvl, b_obs, "m1", "M1", Vector2(495.0, 490.0), Vector2(0.7, -0.7).normalized(), base_interval + 0.12, 0.20, {"purple": 0.55, "blue": 0.45})
+			_add_house_poi(lvl, b_obs, "m2", "M2", Vector2(545.0, 200.0), Vector2(0.4, 0.9).normalized(), base_interval + 0.16, 0.55, {"teal": 0.55, "orange": 0.45})
+			_inject_flow_target(lvl, ["north_in", "west_in"], "purple", 0.26)
+			_inject_flow_target(lvl, ["east_in", "north_in"], "teal", 0.26)
+	var _unused := b_colors.size()
+	return b_obs
+
+
+static func _add_house_poi(
+	lvl: LevelData,
+	obs_out: Array[Dictionary],
+	id_prefix: String,
+	label: String,
+	building_pos: Vector2,
+	exit_dir: Vector2,
+	spawn_interval: float,
+	spawn_offset: float,
+	flows: Dictionary
+) -> void:
+	var dir := exit_dir.normalized()
+	lvl.terminals.append({
+		"id": "%s_in" % id_prefix,
+		"kind": "house",
+		"type": "in",
+		"color_id": "house",
+		"label": label,
+		"building_pos": building_pos,
+		"building_dir": dir,
+		"spawn_interval": spawn_interval,
+		"spawn_offset": spawn_offset,
+		"flows": flows,
+		"points": PackedVector2Array([building_pos + dir * 32.0, building_pos + dir * 72.0]),
+	})
+	obs_out.append({
+		"kind": "building",
+		"name": label,
+		"center": building_pos,
+		"radius": 18.0,
+	})
+
+
+static func _add_office_poi(
+	lvl: LevelData,
+	obs_out: Array[Dictionary],
+	id_prefix: String,
+	label: String,
+	color_id: String,
+	building_pos: Vector2,
+	entry_dir: Vector2,
+	bidirectional: bool,
+	out_interval: float,
+	out_flows: Dictionary
+) -> void:
+	var dir := entry_dir.normalized()
+	var perp := Vector2(-dir.y, dir.x)
+	var out_off := -perp * 22.0 if bidirectional else Vector2.ZERO
+	lvl.terminals.append({
+		"id": "%s_out" % id_prefix,
+		"kind": "office",
+		"type": "out",
+		"color_id": color_id,
+		"label": label,
+		"building_pos": building_pos,
+		"building_dir": dir,
+		"points": PackedVector2Array([building_pos + out_off + dir * 72.0, building_pos + out_off + dir * 32.0]),
+	})
+	if bidirectional and not out_flows.is_empty():
+		var in_off := perp * 22.0
+		lvl.terminals.append({
+			"id": "%s_in" % id_prefix,
+			"kind": "office",
+			"type": "in",
+			"color_id": color_id,
+			"label": label,
+			"building_pos": building_pos,
+			"building_dir": dir,
+			"spawn_interval": out_interval,
+			"spawn_offset": 0.35,
+			"flows": out_flows,
+			"points": PackedVector2Array([building_pos + in_off + dir * 32.0, building_pos + in_off + dir * 72.0]),
+		})
+	obs_out.append({
+		"kind": "building",
+		"name": label,
+		"center": building_pos,
+		"radius": 20.0,
+	})
+
+
+static func _inject_flow_target(lvl: LevelData, term_ids: Array[String], target_color: String, share: float) -> void:
+	for term in lvl.terminals:
+		if str(term["type"]) != "in":
+			continue
+		if not term_ids.has(str(term["id"])):
+			continue
+		var flows: Dictionary = term.get("flows", {})
+		var scale := 1.0 - share
+		for k in flows.keys():
+			flows[k] = float(flows[k]) * scale
+		flows[target_color] = float(flows.get(target_color, 0.0)) + share
+		term["flows"] = flows
 
 
 static func _build_asymmetric_flows(src_color: String, active_colors: Array[String], seed_idx: int) -> Dictionary:
@@ -352,7 +568,7 @@ static func _build_rivers_for_tile(c: int, r: int) -> Array[Dictionary]:
 	return out
 
 
-static func _build_obstacles_for_tile(c: int, r: int, tile_rivers: Array[Dictionary]) -> Array[Dictionary]:
+static func _build_obstacles_for_tile(c: int, r: int, tile_rivers: Array[Dictionary], tile_terminals: Array[Dictionary] = []) -> Array[Dictionary]:
 	var specs := {
 		"1,0": [[Vector2(450.0, 265.0), 54.0], [Vector2(835.0, 410.0), 48.0]],
 		"2,0": [[Vector2(430.0, 455.0), 52.0], [Vector2(860.0, 245.0), 50.0]],
@@ -381,16 +597,27 @@ static func _build_obstacles_for_tile(c: int, r: int, tile_rivers: Array[Diction
 		var entry: Array = list[idx]
 		var center: Vector2 = entry[0]
 		var rad := float(entry[1])
-		# Skip if accidentally close to any river on this tile
-		var hits_river := false
+		# Skip if accidentally close to any river or interior POI building/driveway on this tile
+		var blocked := false
 		for riv in tile_rivers:
 			var rpts: PackedVector2Array = riv["points"]
 			var rhw := float(riv["half_width"])
 			for k in range(rpts.size() - 1):
 				if _dist_point_to_segment(center, rpts[k], rpts[k + 1]) < rad + rhw + 14.0:
-					hits_river = true
+					blocked = true
 					break
-		if not hits_river:
+		if not blocked:
+			for term in tile_terminals:
+				if term.has("building_pos"):
+					var bp := Vector2(term["building_pos"])
+					if center.distance_to(bp) < rad + 62.0:
+						blocked = true
+						break
+				var tpts: PackedVector2Array = term.get("points", PackedVector2Array())
+				if tpts.size() >= 2 and _dist_point_to_segment(center, tpts[0], tpts[1]) < rad + 30.0:
+					blocked = true
+					break
+		if not blocked:
 			out.append({
 				"kind": "solid",
 				"name": "Hameau %d" % (idx + 1),
@@ -400,15 +627,35 @@ static func _build_obstacles_for_tile(c: int, r: int, tile_rivers: Array[Diction
 	return out
 
 
+func get_difficulty_label() -> String:
+	match difficulty:
+		1:
+			return "Calme"
+		3:
+			return "Difficile"
+		4:
+			return "Heure de pointe"
+		_:
+			return "Modéré"
+
+
 func get_color(color_id: String) -> Color:
 	return colors.get(color_id, Color.WHITE)
 
 
 func get_other_color_ids(source_color_id: String) -> Array[String]:
 	var out: Array[String] = []
-	for key in colors.keys():
-		if str(key) != source_color_id:
-			out.append(str(key))
+	if not terminals.is_empty():
+		for term in terminals:
+			if str(term["type"]) == "out":
+				var cid := str(term["color_id"])
+				if cid != source_color_id and not out.has(cid):
+					out.append(cid)
+		if not out.is_empty():
+			return out
+	for key in ["red", "blue", "green", "orange"]:
+		if key != source_color_id:
+			out.append(key)
 	return out
 
 
@@ -436,6 +683,8 @@ func find_terminal_at(pos: Vector2, radius: float = 46.0) -> Dictionary:
 		if pts.size() < 2:
 			continue
 		var d := _dist_point_to_segment(pos, pts[0], pts[1])
+		if term.has("building_pos"):
+			d = minf(d, pos.distance_to(Vector2(term["building_pos"])))
 		if d < best_dist:
 			best_dist = d
 			best_term = term
