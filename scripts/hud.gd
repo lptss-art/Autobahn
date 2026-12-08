@@ -13,11 +13,13 @@ signal flows_toggled(show_flows: bool)
 signal restart_sim_pressed()
 signal back_to_edit_pressed()
 signal world_map_pressed()
+signal mute_toggled()
 
 var _title_label: Label
 var _best_score_label: Label
 var _concrete_label: Label
 var _status_label: Label
+var _btn_mute: Button
 var _hint_panel: PanelContainer
 var _hint_label: Label
 var _hint_timer: float = 0.0
@@ -113,6 +115,13 @@ func _build_ui() -> void:
 	_status_label.add_theme_color_override("font_color", Color("#0F766E"))
 	_status_label.add_theme_font_size_override("font_size", 14)
 	top_box.add_child(_status_label)
+
+	top_box.add_child(VSeparator.new())
+
+	_btn_mute = _make_btn("🔊 Son", true, Color("#475569"))
+	_btn_mute.custom_minimum_size = Vector2(76.0, 28.0)
+	_btn_mute.pressed.connect(func(): mute_toggled.emit())
+	top_box.add_child(_btn_mute)
 
 	# Hint toast
 	_hint_panel = PanelContainer.new()
@@ -297,6 +306,12 @@ func set_tool_state(tool_name: String, elev: int, can_undo: bool, can_redo: bool
 func set_flows_visible(show_flows: bool) -> void:
 	if is_instance_valid(_btn_flows):
 		_btn_flows.set_pressed_no_signal(show_flows)
+
+
+func set_muted(is_muted: bool) -> void:
+	if is_instance_valid(_btn_mute):
+		_btn_mute.text = "🔇 Muet" if is_muted else "🔊 Son"
+		_btn_mute.set_pressed_no_signal(is_muted)
 
 
 func set_sim_state(sim: TrafficSim, is_paused: bool, speed_mult: float, concrete_tons: float, missing_summary: String = "") -> void:

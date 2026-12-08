@@ -2,8 +2,10 @@ class_name WorldMapView
 extends Node2D
 
 signal map_selected(map_idx: int)
+signal mute_toggled()
 
 const GRID_RECT := Rect2(20.0, 64.0, 1240.0, 636.0)
+const MUTE_RECT := Rect2(1164.0, 14.0, 86.0, 34.0)
 const COLS := 5
 const ROWS := 4
 
@@ -51,6 +53,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var be := event as InputEventMouseButton
 		var pos: Vector2 = get_canvas_transform().affine_inverse() * be.position
+		if MUTE_RECT.has_point(pos):
+			get_viewport().set_input_as_handled()
+			mute_toggled.emit()
+			return
 		var idx := _hit_test_tile(pos)
 		if idx >= 0 and idx < maps.size():
 			get_viewport().set_input_as_handled()
@@ -125,15 +131,24 @@ func _draw_header() -> void:
 		else:
 			mid_text = "%s  |  Non validée" % hlvl.level_name
 			mid_col = Color("#0F766E")
-	draw_string(font, Vector2(440.0, 36.0), mid_text, HORIZONTAL_ALIGNMENT_LEFT, 540, 14, mid_col)
+	draw_string(font, Vector2(440.0, 36.0), mid_text, HORIZONTAL_ALIGNMENT_LEFT, 470, 14, mid_col)
 
 	var total_score := save_manager.get_total_score() if save_manager != null else 0
 	var completed := save_manager.get_completed_count() if save_manager != null else 0
-	var score_pill := Rect2(1012.0, 14.0, 236.0, 34.0)
+	var score_pill := Rect2(930.0, 14.0, 224.0, 34.0)
 	draw_rect(score_pill, Color("#FEF3C7"), true)
 	draw_rect(score_pill, Color("#D97706"), false, 2.0)
-	var total_str := "Total : %d ★  (%d/%d)" % [total_score, completed, maps.size()]
-	draw_string(font, Vector2(1026.0, 36.0), total_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#92400E"))
+	var total_str := "Total : %d ★ (%d/%d)" % [total_score, completed, maps.size()]
+	draw_string(font, Vector2(944.0, 36.0), total_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("#92400E"))
+
+	var is_muted := save_manager.is_muted() if save_manager != null else false
+	var mute_bg := Color("#E2E8F0") if is_muted else Color("#EFF6FF")
+	var mute_border := Color("#64748B") if is_muted else Color("#0284C7")
+	var mute_txt := "🔇 Muet" if is_muted else "🔊 Son"
+	var mute_col := Color("#475569") if is_muted else Color("#0369A1")
+	draw_rect(MUTE_RECT, mute_bg, true)
+	draw_rect(MUTE_RECT, mute_border, false, 1.8)
+	draw_string(font, MUTE_RECT.position + Vector2(12.0, 22.0), mute_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, mute_col)
 
 
 func _draw_tile(idx: int, lvl: LevelData, rect: Rect2) -> void:

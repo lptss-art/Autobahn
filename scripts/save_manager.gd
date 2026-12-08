@@ -4,7 +4,7 @@ extends RefCounted
 const DEFAULT_SAVE_PATH := "user://autobahn_save.json"
 
 var save_path: String = DEFAULT_SAVE_PATH
-var data: Dictionary = {"version": 1, "maps": {}}
+var data: Dictionary = {"version": 1, "muted": false, "maps": {}}
 
 
 func _init(p_save_path: String = DEFAULT_SAVE_PATH) -> void:
@@ -12,7 +12,7 @@ func _init(p_save_path: String = DEFAULT_SAVE_PATH) -> void:
 
 
 func load_data() -> void:
-	data = {"version": 1, "maps": {}}
+	data = {"version": 1, "muted": false, "maps": {}}
 	if not FileAccess.file_exists(save_path):
 		return
 	var file := FileAccess.open(save_path, FileAccess.READ)
@@ -25,8 +25,9 @@ func load_data() -> void:
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Dictionary:
 		var dict: Dictionary = parsed
+		data["muted"] = bool(dict.get("muted", false))
 		if dict.has("maps") and dict["maps"] is Dictionary:
-			data = {"version": 1, "maps": dict["maps"]}
+			data["maps"] = dict["maps"]
 
 
 func save_data() -> void:
@@ -38,7 +39,16 @@ func save_data() -> void:
 
 
 func clear_all() -> void:
-	data = {"version": 1, "maps": {}}
+	data = {"version": 1, "muted": false, "maps": {}}
+	save_data()
+
+
+func is_muted() -> bool:
+	return bool(data.get("muted", false))
+
+
+func set_muted(val: bool) -> void:
+	data["muted"] = val
 	save_data()
 
 

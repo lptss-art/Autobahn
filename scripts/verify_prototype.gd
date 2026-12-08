@@ -772,6 +772,37 @@ func _run_all() -> bool:
 	if not _assert(bad_sim.fail_missing_pairs.size() > 0 and bad_sim.fail_reason.contains("→"), "Disconnected sim must list explicit missing terminal pairs in fail_reason: %s" % bad_sim.fail_reason):
 		return false
 
+	# Test 16: SoundManager procedural calm audio synthesis & mute persistence
+	var snd := SoundManager.new()
+	snd.init_sounds()
+	if not _assert(snd.clips.size() >= 12, "SoundManager should synthesize >= 12 calm audio clips, got %d" % snd.clips.size()):
+		return false
+	for cname in snd.clips.keys():
+		var wav: AudioStreamWAV = snd.clips[cname]
+		if not _assert(wav != null and wav.data.size() > 100, "Audio clip '%s' should have valid PCM data" % str(cname)):
+			return false
+		var max_abs := 0.0
+		@warning_ignore("integer_division")
+		var sample_cnt := wav.data.size() / 2
+		for si in range(0, sample_cnt, 16):
+			var s_val := float(wav.data.decode_s16(si * 2)) / 32767.0
+			max_abs = maxf(max_abs, absf(s_val))
+		if not _assert(max_abs <= 0.90, "Audio clip '%s' peak amplitude must stay <= 0.90 (got %.2f)" % [str(cname), max_abs]):
+			snd.free()
+			return false
+	snd.clips.clear()
+	snd.free()
+
+	var mute_save := "user://autobahn_mute_test.json"
+	var msm := SaveManager.new(mute_save)
+	msm.clear_all()
+	msm.set_muted(true)
+	var msm2 := SaveManager.new(mute_save)
+	msm2.load_data()
+	if not _assert(msm2.is_muted(), "SaveManager must persist muted preference across reloads"):
+		return false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(mute_save))
+
 	return true
 
 

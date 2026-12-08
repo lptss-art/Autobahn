@@ -12,6 +12,7 @@ var screen: int = AppScreen.WORLD_MAP
 var world_maps: Array[LevelData] = []
 var current_map_idx: int = 0
 var save_manager: SaveManager = null
+var sound_manager: SoundManager = null
 var world_map_view: WorldMapView = null
 
 var level: LevelData
@@ -52,16 +53,23 @@ func _ready() -> void:
 	save_manager = SaveManager.new()
 	save_manager.load_data()
 
+	sound_manager = SoundManager.new()
+	add_child(sound_manager)
+	sound_manager.set_muted(save_manager.is_muted())
+
 	world_map_view = WorldMapView.new()
 	add_child(world_map_view)
 	world_map_view.map_selected.connect(_open_map)
+	world_map_view.mute_toggled.connect(_on_mute_toggled)
 
 	_connect_hud()
+	hud.set_muted(save_manager.is_muted())
 	_open_world_map()
 
 
 func _open_world_map() -> void:
-	if screen == AppScreen.LEVEL_EDITOR and level != null and save_manager != null:
+	var from_editor := (screen == AppScreen.LEVEL_EDITOR and level != null)
+	if from_editor and save_manager != null:
 		save_manager.save_map_strokes(level.map_id, strokes)
 	_cancel_drawing()
 	is_paused = false
@@ -73,11 +81,15 @@ func _open_world_map() -> void:
 	screen = AppScreen.WORLD_MAP
 	world_map_view.refresh(world_maps, save_manager)
 	world_map_view.visible = true
+	if from_editor and sound_manager != null:
+		sound_manager.play_ui_click()
 
 
 func _open_map(idx: int) -> void:
 	if idx < 0 or idx >= world_maps.size():
 		return
+	if sound_manager != null:
+		sound_manager.play_ui_click()
 	current_map_idx = idx
 	level = world_maps[idx]
 	screen = AppScreen.LEVEL_EDITOR
@@ -112,6 +124,7 @@ func _process(delta: float) -> void:
 	if screen != AppScreen.LEVEL_EDITOR:
 		return
 	if sim.state == TrafficSim.State.RUNNING and not is_paused:
+		var prev_delivered := sim.cars_delivered
 		var scaled_dt := minf(delta, 0.05) * sim_speed
 		var substeps := maxi(1, int(ceil(sim_speed)))
 		var sub_dt := scaled_dt / float(substeps)
@@ -119,20 +132,27 @@ func _process(delta: float) -> void:
 			sim.step(sub_dt)
 			if sim.state != TrafficSim.State.RUNNING:
 				break
+		if sim.cars_delivered > prev_delivered and sound_manager != null:
+			sound_manager.play_car_delivered()
 		_sync_views()
 		if (sim.state == TrafficSim.State.JAMMED or sim.state == TrafficSim.State.COMPLETED) and not _result_shown:
 			_result_shown = true
 			var concrete := _total_concrete()
 			var best_score := 0
 			var is_new_record := false
-			if sim.state == TrafficSim.State.COMPLETED and save_manager != null:
-				save_manager.save_map_strokes(level.map_id, strokes)
-				is_new_record = save_manager.record_map_completion(
-					level.map_id, sim.get_score_int(), sim.get_star_rating(), concrete, sim.avg_speed_kmh
-				)
-				var rec := save_manager.get_map_record(level.map_id)
-				best_score = int(rec.get("best_score", 0))
-				hud.set_best_score(best_score, int(rec.get("best_stars", 0)))
+			if sim.state == TrafficSim.State.COMPLETED:
+				if sound_manager != null:
+					sound_manager.play_success(sim.get_star_rating())
+				if save_manager != null:
+					save_manager.save_map_strokes(level.map_id, strokes)
+					is_new_record = save_manager.record_map_completion(
+						level.map_id, sim.get_score_int(), sim.get_star_rating(), concrete, sim.avg_speed_kmh
+					)
+					var rec := save_manager.get_map_record(level.map_id)
+					best_score = int(rec.get("best_score", 0))
+					hud.set_best_score(best_score, int(rec.get("best_stars", 0)))
+			elif sim.state == TrafficSim.State.JAMMED and sound_manager != null:
+				sound_manager.play_jam(sim.fail_kind == "unconnected")
 			hud.show_result(sim, concrete, best_score, is_new_record)
 
 
@@ -338,6 +358,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 					_commit_new_stroke(p_pts, p_elevs)
 					hud.show_hint("Tracé posé jusqu'au point bloquant (%s) — continue ou Ctrl+Z" % str(res["reason"]))
 				else:
+					if sound_manager != null:
+						sound_manager.play_invalid()
 					hud.show_hint(str(res["reason"]))
 			_cancel_drawing()
 		elif draw_phase == DrawPhase.PENDING_PRESS:
@@ -348,6 +370,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 			snap_waypoints = PackedVector2Array([pt])
 			snap_elevs = PackedFloat32Array([elev])
 			preview = {}
+			if sound_manager != null:
+				sound_manager.play_pencil_tick()
 		elif draw_phase == DrawPhase.SNAP_CHAIN:
 			# Subsequent short click in snap-point chain (non-destructive if invalid!)
 			var click_snap := PathRouter.find_snap_target(mouse_pos, strokes, float(target_elevation))
@@ -370,6 +394,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 				var test_res := PathRouter.build_snap_stroke(cand_pts, cand_elevs, level, start_term_dir, end_dir)
 				if not bool(test_res["valid"]):
 					preview = test_res
+					if sound_manager != null:
+						sound_manager.play_invalid()
 					hud.show_hint(str(test_res["reason"]))
 					_sync_views()
 					return
@@ -381,6 +407,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 				snap_waypoints = cand_pts
 				snap_elevs = cand_elevs
 				preview = test_res
+				if sound_manager != null:
+					sound_manager.play_pencil_tick()
 
 	_sync_views()
 
@@ -393,6 +421,8 @@ func _commit_snap_chain(end_dir: Vector2 = Vector2.ZERO) -> void:
 			_cancel_drawing()
 		else:
 			preview = res
+			if sound_manager != null:
+				sound_manager.play_invalid()
 			hud.show_hint(str(res["reason"]))
 			_sync_views()
 	else:
@@ -400,6 +430,8 @@ func _commit_snap_chain(end_dir: Vector2 = Vector2.ZERO) -> void:
 
 
 func _pop_snap_waypoint() -> void:
+	if sound_manager != null:
+		sound_manager.play_undo()
 	if snap_waypoints.size() <= 1:
 		_cancel_drawing()
 		return
@@ -436,6 +468,13 @@ func _commit_new_stroke(pts: PackedVector2Array, elevs: PackedFloat32Array) -> v
 	strokes.append(s)
 	if save_manager != null and level != null:
 		save_manager.save_map_strokes(level.map_id, strokes)
+	if sound_manager != null:
+		var has_bridge := false
+		for e in elevs:
+			if e > 0.35:
+				has_bridge = true
+				break
+		sound_manager.play_road_commit(has_bridge)
 	_refresh_network_diagnostics()
 	_sync_views()
 
@@ -449,6 +488,8 @@ func _erase_span(span: Dictionary) -> void:
 	next_stroke_id = int(res["next_id"])
 	hover_erase_id = -1
 	hover_erase_span = {}
+	if sound_manager != null:
+		sound_manager.play_erase()
 	_refresh_network_diagnostics()
 	_sync_views()
 
@@ -497,6 +538,8 @@ func _on_undo() -> void:
 	redo_stack.append(_snapshot_player_strokes())
 	var prev: Array = undo_stack.pop_back()
 	_restore_player_strokes(prev)
+	if sound_manager != null:
+		sound_manager.play_undo()
 	_refresh_network_diagnostics()
 	_sync_views()
 
@@ -508,6 +551,8 @@ func _on_redo() -> void:
 	undo_stack.append(_snapshot_player_strokes())
 	var next_snap: Array = redo_stack.pop_back()
 	_restore_player_strokes(next_snap)
+	if sound_manager != null:
+		sound_manager.play_redo()
 	_refresh_network_diagnostics()
 	_sync_views()
 
@@ -525,12 +570,16 @@ func _on_clear() -> void:
 		return
 	_push_undo()
 	_restore_player_strokes([])
+	if sound_manager != null:
+		sound_manager.play_erase()
 	_refresh_network_diagnostics()
 	_sync_views()
 
 
 func _on_tool_selected(new_tool: String) -> void:
 	_cancel_drawing()
+	if tool_mode != new_tool and sound_manager != null:
+		sound_manager.play_ui_click()
 	tool_mode = new_tool
 	hover_erase_id = -1
 	hover_erase_span = {}
@@ -539,13 +588,19 @@ func _on_tool_selected(new_tool: String) -> void:
 
 func _on_flows_toggled(show_flows: bool) -> void:
 	show_all_flows = show_flows
+	if sound_manager != null:
+		sound_manager.play_ui_click()
 	_sync_views()
 
 
 func _on_elevation_selected(elev: int) -> void:
-	target_elevation = clampi(elev, 0, 2)
+	var new_elev := clampi(elev, 0, 2)
+	var changed := (new_elev != target_elevation)
+	target_elevation = new_elev
 	if tool_mode == "erase":
 		tool_mode = "draw"
+	if changed and sound_manager != null:
+		sound_manager.play_elevation(target_elevation)
 	if draw_phase == DrawPhase.SNAP_CHAIN and snap_waypoints.size() >= 1:
 		_handle_mouse_motion()
 	elif draw_phase == DrawPhase.FREEHAND and not raw_elevs.is_empty():
@@ -569,11 +624,15 @@ func _on_play_toggle() -> void:
 func _on_pause_toggle() -> void:
 	if sim.state == TrafficSim.State.RUNNING:
 		is_paused = not is_paused
+		if sound_manager != null:
+			sound_manager.play_ui_click()
 		_sync_views()
 
 
 func _on_speed_selected(speed_mult: float) -> void:
 	sim_speed = speed_mult
+	if sound_manager != null:
+		sound_manager.play_ui_click()
 	_sync_views()
 
 
@@ -585,6 +644,8 @@ func _start_simulation() -> void:
 	graph.build(strokes)
 	var concrete := _total_concrete()
 	sim.start(level, graph, concrete)
+	if sound_manager != null:
+		sound_manager.play_sim_start()
 	_sync_views()
 
 
@@ -593,7 +654,22 @@ func _on_back_to_edit() -> void:
 	_result_shown = false
 	is_paused = false
 	sim.reset()
+	if sound_manager != null:
+		sound_manager.play_ui_click()
 	_sync_views()
+
+
+func _on_mute_toggled() -> void:
+	var next_muted := not save_manager.is_muted() if save_manager != null else not sound_manager.muted
+	if save_manager != null:
+		save_manager.set_muted(next_muted)
+	if sound_manager != null:
+		sound_manager.set_muted(next_muted)
+		if not next_muted:
+			sound_manager.play_ui_click()
+	hud.set_muted(next_muted)
+	if is_instance_valid(world_map_view):
+		world_map_view.queue_redraw()
 
 
 func _total_concrete() -> float:
@@ -660,3 +736,4 @@ func _connect_hud() -> void:
 	hud.restart_sim_pressed.connect(_start_simulation)
 	hud.back_to_edit_pressed.connect(_on_back_to_edit)
 	hud.world_map_pressed.connect(_open_world_map)
+	hud.mute_toggled.connect(_on_mute_toggled)
